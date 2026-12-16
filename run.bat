@@ -1,8 +1,8 @@
 @echo off
-rem PDF Range Printer - first run installs Python packages, later runs just start the program.
+rem PDF Range Printer - installs or updates the Python packages when needed, then starts the program.
 setlocal
 set "ENVDIR=%LOCALAPPDATA%\PDFRangePrinter\env"
-if exist "%ENVDIR%\ok.txt" goto run
+if exist "%ENVDIR%\Scripts\python.exe" goto check
 
 echo First run: installing required packages (internet needed)...
 echo Prvo pokretanje: instaliram potrebne komponente (potreban internet)...
@@ -10,8 +10,12 @@ set "PY=py -3"
 %PY% --version >nul 2>&1 || set "PY=python"
 %PY% --version >nul 2>&1 || goto nopython
 %PY% -m venv "%ENVDIR%" || goto fail
+
+:check
+fc /b "%~dp0requirements.txt" "%ENVDIR%\requirements.txt" >nul 2>&1 && goto run
+echo Installing / updating packages... Instaliram / azuriram komponente...
 "%ENVDIR%\Scripts\python.exe" -m pip install --disable-pip-version-check -r "%~dp0requirements.txt" || goto fail
-echo ok> "%ENVDIR%\ok.txt"
+copy /y "%~dp0requirements.txt" "%ENVDIR%\requirements.txt" >nul
 
 :run
 start "" "%ENVDIR%\Scripts\pythonw.exe" "%~dp0pdf_range_printer.pyw" %*

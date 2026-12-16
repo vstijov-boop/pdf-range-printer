@@ -11,6 +11,16 @@ import os
 import sys
 
 import pymupdf
+
+try:  # vector printing on Windows: PDFium draws pages straight into the printer's device context
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
+    import win32con
+    import win32gui
+    import win32print
+    VECTOR_OK = hasattr(pdfium_c, "FPDF_RenderPage")
+except ImportError:
+    VECTOR_OK = False
 from PySide6.QtCore import (QLocale, QMarginsF, QRect, QRectF, QSettings, QSize,
                             QStandardPaths, Qt, QTimer)
 from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QPageLayout, QPageSize,
@@ -25,7 +35,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget)
 
 APP_NAME = "PDF Range Printer"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 # --------------------------------------------------------------------------
 # Languages. To add a language: add it to LANGS and a column to every entry.
@@ -96,6 +106,22 @@ S = {
     "actual": ("Stvarna veličina (samo 1 po listu)", "Actual size (1 per sheet only)"),
     "q300": ("300 dpi", "300 dpi"),
     "q600": ("600 dpi (sporije)", "600 dpi (slower)"),
+    "q_vector": ("Vektorski (oštrije, brže)", "Vector (sharper, faster)"),
+    "quality_tip": ("Vektorski: strane idu štampaču kao linije i tekst, bez pretvaranja u sliku. "
+                    "Ako neki štampač ne odštampa dobro, izaberi 300 dpi.",
+                    "Vector: pages go to the printer as lines and text, not as images. "
+                    "If a printer has trouble, choose 300 dpi."),
+    "no_vector": ("Vektorska štampa radi samo na Windowsu s paketima pypdfium2 i pywin32. "
+                  "Ovi zadaci se štampaju kao slika od 300 dpi.",
+                  "Vector printing needs Windows with the pypdfium2 and pywin32 packages. "
+                  "These jobs are printed as 300 dpi images."),
+    "export_pdf": ("Snimi listu kao PDF…", "Save list as PDF…"),
+    "export_tip": ("Cijela lista u jednom PDF-u, s rasporedom kao na štampi (jedan komplet, "
+                   "boja se ne mijenja). Za provjeru prije štampe.",
+                   "The whole list in one PDF, laid out as printed (one set, colors unchanged). "
+                   "Use it to check before printing."),
+    "exported": ("Snimljeno: {f}\n{n} listova", "Saved: {f}\n{n} sheets"),
+    "sheet_count": ("{fmt}: {n} listova", "{fmt}: {n} sheets"),
     "portrait": ("uspravno", "portrait"),
     "landscape": ("položeno", "landscape"),
     "prev_sheet": ("◀  Prethodni list", "◀  Previous sheet"),
@@ -120,8 +146,8 @@ S = {
     "need_jobs": ("Otvori PDF i dodaj bar jedan zadatak.", "Open a PDF and add at least one job."),
     "no_printer": ("Nema dostupnog štampača.", "No printer is available."),
     "print": ("Štampa", "Print"),
-    "confirm_print": ("Zadataka: {j}\nKompleta: {s}\nLica papira za štampu: {t}\nŠtampač: {p}\n\nPoslati na štampu?",
-                      "Jobs: {j}\nSets: {s}\nSheet sides to print: {t}\nPrinter: {p}\n\nSend to the printer?"),
+    "confirm_print": ("Zadataka: {j}\nKompleta: {s}\nŠtampač: {p}\n\nPapir:\n{paper}\n\nPoslati na štampu?",
+                      "Jobs: {j}\nSets: {s}\nPrinter: {p}\n\nPaper:\n{paper}\n\nSend to the printer?"),
     "uncovered": ("Ove strane nisu ni u jednom zadatku:\n\n{list}\n\nIpak štampati?",
                   "These pages are not in any job:\n\n{list}\n\nPrint anyway?"),
     "sending": ("Šaljem list {i} od {n}", "Sending sheet {i} of {n}"),
@@ -192,7 +218,7 @@ NUP = [("1", 1), ("2", 2), ("4", 4), ("6", 6), ("9", 9)]
 DUPLEX = [("dup_none", "none"), ("dup_long", "long"), ("dup_short", "short")]
 PAPER = [("A4", "A4"), ("A3", "A3")]
 SCALE = [("fit", "fit"), ("actual", "actual")]
-QUALITY = [("q300", 300), ("q600", 600)]
+QUALITY = [("q300", 300), ("q600", 600), ("q_vector", "vector")]
 
 DEFAULT_JOB = dict(range="", orient="auto", color="gray", nup=1, paper="A4",
                    duplex="none", scale="fit", copies=1, quality=300)
@@ -299,6 +325,123 @@ def paint_sheet(painter, area, doc, pages, job, dpi):
 def job_sheets(doc, job):
     pages = parse_range(job["range"], len(doc))
     return math.ceil(len(pages) / job["nup"])
+
+
+PAPER_PT = {"A4": (595.276, 841.89), "A3": (841.89, 1190.551)}
+MARGIN_PT = 5 * 72 / 25.4
+_BAKED = {}
+
+
+def baked(doc):
+    """Copy of the document with annotations turned into page content (they are printed)."""
+    if doc.name not in _BAKED:
+        copy = pymupdf.open(doc.name)
+        copy.bake()
+        for page in copy:  # show_pdf_page ignores /Rotate: turn the content itself
+            if page.rotation:
+                page.remove_rotation()
+        _BAKED[doc.name] = copy
+    return _BAKED[doc.name]
+
+
+def make_sheets(doc, job, pages=None):
+    """Vector sheets of one job: a new PDF with one page per sheet of paper,
+    the source pages placed on it as on the printout (same layout as paint_sheet)."""
+    pages = pages or parse_range(job["range"], len(doc))
+    src = baked(doc)
+    w, h = PAPER_PT[job["paper"]]
+    if sheet_landscape(doc, job, pages):
+        w, h = h, w
+    nup, m = job["nup"], MARGIN_PT
+    cols, rows = grid(nup, w > h)
+    gap = 0 if nup == 1 else 3 * 72 / 25.4
+    cw = (w - 2 * m - gap * (cols - 1)) / cols
+    ch = (h - 2 * m - gap * (rows - 1)) / rows
+    out = pymupdf.open()
+    for i in range(0, len(pages), nup):
+        sheet = out.new_page(width=w, height=h)
+        for k, p in enumerate(pages[i:i + nup]):
+            r = src[p - 1].rect
+            s = 1 if nup == 1 and job["scale"] == "actual" else min(cw / r.width, ch / r.height)
+            pw, ph = r.width * s, r.height * s
+            x = m + (k % cols) * (cw + gap) + (cw - pw) / 2
+            y = m + (k // cols) * (ch + gap) + (ch - ph) / 2
+            sheet.show_pdf_page(pymupdf.Rect(x, y, x + pw, y + ph), src, p - 1)
+    return out
+
+
+def paper_sheets(doc, job):
+    """Sheets of paper for one copy of a job (two-sided: two sides per sheet)."""
+    sides = job_sheets(doc, job)
+    return sides if job["duplex"] == "none" else math.ceil(sides / 2)
+
+
+def unordered(firsts):
+    """firsts = [(file, first page)] in list order -> indexes that break page order."""
+    bad, top = set(), {}
+    for i, (f, p) in enumerate(firsts):
+        if p < top.get(f, 0):
+            bad.add(i)
+        top[f] = max(top.get(f, 0), p)
+    return bad
+
+
+def print_job_vector(printer_name, doc, job, docname, progress=lambda: True, output=None):
+    """Windows only: the job's vector sheets are drawn by PDFium into the printer DC."""
+    sheets_pdf = make_sheets(doc, job)
+    landscape = sheets_pdf[0].rect.width > sheets_pdf[0].rect.height
+    pdf = pdfium.PdfDocument(sheets_pdf.tobytes())
+    handle = win32print.OpenPrinter(printer_name)
+    try:
+        dm = win32print.GetPrinter(handle, 2)["pDevMode"] or win32print.GetPrinter(handle, 8)["pDevMode"]
+        dm.PaperSize = win32con.DMPAPER_A3 if job["paper"] == "A3" else win32con.DMPAPER_A4
+        dm.Orientation = win32con.DMORIENT_LANDSCAPE if landscape else win32con.DMORIENT_PORTRAIT
+        dm.Color = win32con.DMCOLOR_MONOCHROME if job["color"] == "gray" else win32con.DMCOLOR_COLOR
+        dm.Duplex = {"none": win32con.DMDUP_SIMPLEX, "long": win32con.DMDUP_VERTICAL,
+                     "short": win32con.DMDUP_HORIZONTAL}[job["duplex"]]
+        dm.Copies = 1
+        dm.Fields |= (win32con.DM_PAPERSIZE | win32con.DM_ORIENTATION | win32con.DM_COLOR
+                      | win32con.DM_DUPLEX | win32con.DM_COPIES)
+        win32print.DocumentProperties(0, handle, printer_name, dm, dm,
+                                      win32con.DM_IN_BUFFER | win32con.DM_OUT_BUFFER)
+    finally:
+        win32print.ClosePrinter(handle)
+    hdc = win32gui.CreateDC("WINSPOOL", printer_name, dm)
+    if not hdc:
+        raise RuntimeError(tr("err_rejected"))
+    flags = pdfium_c.FPDF_PRINTING | pdfium_c.FPDF_ANNOT
+    if job["color"] == "gray":
+        flags |= pdfium_c.FPDF_GRAYSCALE
+    try:
+        win32print.StartDoc(hdc, (docname, output, None, 0))
+        n = len(pdf)
+        try:
+            for copy in range(job["copies"]):
+                if copy and job["duplex"] != "none" and n % 2:
+                    win32print.StartPage(hdc)  # each two-sided copy starts on a new sheet
+                    win32print.EndPage(hdc)
+                for i in range(n):
+                    if not progress():
+                        win32print.AbortDoc(hdc)
+                        return False
+                    win32print.StartPage(hdc)
+                    # draw the whole sheet onto the physical paper; the printable area starts at the offset
+                    w = win32print.GetDeviceCaps(hdc, win32con.PHYSICALWIDTH)
+                    h = win32print.GetDeviceCaps(hdc, win32con.PHYSICALHEIGHT)
+                    x = win32print.GetDeviceCaps(hdc, win32con.PHYSICALOFFSETX)
+                    y = win32print.GetDeviceCaps(hdc, win32con.PHYSICALOFFSETY)
+                    page = pdf[i]
+                    pdfium_c.FPDF_RenderPage(hdc, page.raw, -x, -y, w, h, 0, flags)
+                    page.close()
+                    win32print.EndPage(hdc)
+        except Exception:
+            win32print.AbortDoc(hdc)
+            raise
+        win32print.EndDoc(hdc)
+    finally:
+        win32gui.DeleteDC(hdc)
+        pdf.close()
+    return True
 
 
 def print_job(printer, doc, job, progress=lambda: True):
@@ -699,6 +842,7 @@ class Window(QMainWindow):
         self.orient, self.color, self.nup = combo(ORIENT), combo(COLOR), combo(NUP)
         self.duplex, self.paper, self.scale = combo(DUPLEX), combo(PAPER), combo(SCALE)
         self.quality = combo(QUALITY)
+        self.quality.setToolTip(tr("quality_tip"))
         self.copies = QSpinBox(minimum=1, maximum=99)
         for key, w in [("printer", self.printer), ("pages", self.rng), ("per_sheet", self.nup),
                        ("orientation", self.orient), ("color", self.color), ("paper", self.paper),
@@ -750,6 +894,9 @@ class Window(QMainWindow):
         sets_row.addWidget(self.sets)
         sets_row.addStretch(1)
         rv.addLayout(sets_row)
+        export = button(tr("export_pdf"), self.export_pdf)
+        export.setToolTip(tr("export_tip"))
+        rv.addWidget(export)
         rv.addWidget(button(tr("print_all"), self.print_all, True))
 
         split = QSplitter()
@@ -873,6 +1020,9 @@ class Window(QMainWindow):
         self.jobs = [j for j in self.jobs if j["file"] != path]
         i = self.files.index(path)
         self.files.remove(path)
+        old = _BAKED.pop(path, None)
+        if old:
+            old.close()
         self.docs.pop(path).close()
         self.thumb_cache.pop(path)
         self.excluded.pop(path, None)
@@ -1171,13 +1321,7 @@ class Window(QMainWindow):
 
     def out_of_order(self):
         """Jobs whose first page is lower than that of a job above them (same file)."""
-        bad, top = set(), {}
-        for i, j in enumerate(self.jobs):
-            p = self.first_page(j)
-            if p < top.get(j["file"], 0):
-                bad.add(i)
-            top[j["file"]] = max(top.get(j["file"], 0), p)
-        return bad
+        return unordered([(j["file"], self.first_page(j)) for j in self.jobs])
 
     def sort_jobs(self):
         r = self.current_row()
@@ -1333,6 +1477,10 @@ class Window(QMainWindow):
             return
         try:
             per_set = sum(job_sheets(self.docs[j["file"]], j) * j["copies"] for j in self.jobs)
+            paper = {}
+            for j in self.jobs:
+                key = f"{j['paper']}, {label('gray' if j['color'] == 'gray' else 'colour')}"
+                paper[key] = paper.get(key, 0) + paper_sheets(self.docs[j["file"]], j) * j["copies"]
         except ValueError as e:
             QMessageBox.warning(self, tr("pages"), str(e))
             return
@@ -1358,8 +1506,11 @@ class Window(QMainWindow):
                 return
         sets = self.sets.value()
         total = per_set * sets
-        if not ask(self, tr("print"), tr("confirm_print", j=len(self.jobs), s=sets, t=total, p=name)):
+        paper_lines = "\n".join(tr("sheet_count", fmt=k, n=v * sets) for k, v in sorted(paper.items()))
+        if not ask(self, tr("print"), tr("confirm_print", j=len(self.jobs), s=sets, p=name, paper=paper_lines)):
             return
+        if not VECTOR_OK and any(j["quality"] == "vector" for j in self.jobs):
+            QMessageBox.information(self, tr("print"), tr("no_vector"))
         self.settings.setValue("printer", name)
         bar = QProgressDialog("", tr("cancel"), 0, total, self)
         bar.setWindowTitle(tr("print"))
@@ -1377,10 +1528,16 @@ class Window(QMainWindow):
         for _ in range(sets):
             for n, job in enumerate(self.jobs, 1):
                 try:
-                    printer = QPrinter(QPrinterInfo.printerInfo(name), QPrinter.HighResolution)
-                    printer.setResolution(job["quality"])
-                    printer.setDocName(f"{os.path.basename(job['file'])} [{job['range']}]")
-                    if not print_job(printer, self.docs[job["file"]], job, progress):
+                    docname = f"{os.path.basename(job['file'])} [{job['range']}]"
+                    doc = self.docs[job["file"]]
+                    if job["quality"] == "vector" and VECTOR_OK:
+                        ok = print_job_vector(name, doc, job, docname, progress)
+                    else:
+                        printer = QPrinter(QPrinterInfo.printerInfo(name), QPrinter.HighResolution)
+                        printer.setResolution(job["quality"] if job["quality"] != "vector" else 300)
+                        printer.setDocName(docname)
+                        ok = print_job(printer, doc, job, progress)
+                    if not ok:
                         bar.close()
                         QMessageBox.information(self, tr("print"), tr("canceled", n=n))
                         return
@@ -1390,6 +1547,26 @@ class Window(QMainWindow):
                     return
         bar.setValue(total)
         QMessageBox.information(self, tr("finished"), tr("done"))
+
+    def export_pdf(self):
+        if not self.jobs:
+            QMessageBox.information(self, tr("print"), tr("need_jobs"))
+            return
+        start = os.path.splitext(self.jobs[0]["file"])[0] + "_stampa.pdf"
+        path, _ = QFileDialog.getSaveFileName(self, tr("export_pdf"), start, tr("pdf_filter"))
+        if not path:
+            return
+        try:
+            out = pymupdf.open()
+            for job in self.jobs:
+                out.insert_pdf(make_sheets(self.docs[job["file"]], job))
+            if os.path.abspath(path) in self.docs:
+                raise ValueError(os.path.basename(path))
+            out.save(path, garbage=3, deflate=True)
+        except Exception as e:
+            QMessageBox.critical(self, tr("error"), str(e))
+            return
+        QMessageBox.information(self, tr("export_pdf"), tr("exported", f=path, n=len(out)))
 
 
 def main():

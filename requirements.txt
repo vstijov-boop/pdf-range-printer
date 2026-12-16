@@ -1,2 +1,4 @@
 PySide6>=6.5
 pymupdf>=1.24
+pypdfium2>=4.30
+pywin32>=306; sys_platform == "win32"

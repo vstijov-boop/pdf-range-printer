@@ -18,6 +18,14 @@ whole list to the printer.
 - **Per job settings.** Pages per sheet (1, 2, 4, 6, 9), orientation,
   color or black & white, A4 or A3 paper, two-sided printing, fit to sheet or
   actual size, copies and print quality.
+- **Vector printing (Windows).** With quality set to *Vector*, pages go to the
+  printer as lines and text instead of images: thin CAD lines stay sharp and
+  the print queue stays small. 300 and 600 dpi image printing remain as a
+  fallback for printers that have trouble.
+- **Save list as PDF.** The whole job list in one PDF, laid out as it will be
+  printed, to check it before using paper.
+- **Paper count.** Before printing you see how many sheets of each paper and
+  color will be used.
 - **Sheet preview.** See each sheet exactly as it will be printed.
 - **Suggest jobs by page size.** The program groups pages by size and
   orientation (A4 portrait, A3 landscape, A1…) and creates the jobs from
@@ -45,11 +53,17 @@ whole list to the printer.
 
 ## Installation (Windows)
 
+**Ready to run:** download `PDF-Range-Printer-windows.zip` from
+[Releases](../../releases), unpack it and start `PDF Range Printer.exe`.
+No Python needed.
+
+**From source:**
+
 1. Install Python 3.10 or newer, for example with
    `winget install Python.Python.3.12`.
 2. Download this repository (Code → Download ZIP) and unpack it.
 3. Double-click **run.bat**. The first run installs the required packages
-   (PySide6 and PyMuPDF) into `%LOCALAPPDATA%\PDFRangePrinter`; later runs just
+   (PySide6, PyMuPDF, pypdfium2, pywin32) into `%LOCALAPPDATA%\PDFRangePrinter`; later runs just
    start the program.
 
 You can also drag PDF files onto `run.bat`, or put a shortcut to it in the
@@ -63,13 +77,16 @@ Linux and macOS: `pip install -r requirements.txt`, then
 
 ## How printing works
 
-Pages are rendered by PyMuPDF and sent through the Qt print system to the
-Windows printer driver; no other PDF program is needed. Each job is a separate
-print job in the printer queue, named after the file and the range. Copies are
-sent as collated sets, because some printer drivers ignore the copy count.
+No other PDF program is needed. Each job is a separate print job in the
+printer queue, named after the file and the range. Copies are sent as collated
+sets, because some printer drivers ignore the copy count.
 
-Pages are printed as images at 300 or 600 dpi. This works with every printer,
-but large jobs are bigger in the queue than vector printing would be.
+- **Vector:** PyMuPDF places the pages on the sheets in a new PDF without
+  converting them to images (annotations included), and PDFium, the PDF engine
+  of Chrome, draws each sheet into the Windows printer driver. Paper size,
+  orientation, color and duplex are set in the driver for each job.
+- **300 / 600 dpi:** pages are rendered as images by PyMuPDF and printed
+  through Qt. Works with every printer, but the print queue is larger.
 
 ## Usage
 
@@ -95,14 +112,24 @@ raspakuj repozitorijum i dvoklikni **run.bat**. Jezik se bira gore desno u
 programu.
 
 Mogućnosti: sličice strana, prikaz lista prije štampe, predlog zadataka po
-formatu strana, provjera da li je svaka strana u nekom zadatku (s mogućnošću da se veliki
+formatu strana, vektorska štampa (oštre linije crteža, mali red štampe),
+snimanje cijele liste u jedan PDF za provjeru, broj listova po formatu prije
+štampe, provjera da li je svaka strana u nekom zadatku (s mogućnošću da se veliki
 formati za ploter isključe iz štampe), provjera
 redoslijeda zadataka po stranama uz sortiranje, više PDF-ova u
 jednoj listi, štampa više kompleta, profili i automatsko pamćenje liste po
 imenu fajla.
 
+## Development
+
+`python -m pytest` runs the tests (page ranges, layout, vector sheets).
+Every push builds the Windows version on GitHub Actions; a tag `v*` publishes
+it as a release.
+
 ## License
 
 GNU Affero General Public License v3.0, see [LICENSE](LICENSE).
-The program uses [PyMuPDF](https://github.com/pymupdf/PyMuPDF) (AGPL-3.0) and
-[PySide6](https://doc.qt.io/qtforpython-6/) (LGPL-3.0).
+The program uses [PyMuPDF](https://github.com/pymupdf/PyMuPDF) (AGPL-3.0),
+[PySide6](https://doc.qt.io/qtforpython-6/) (LGPL-3.0),
+[pypdfium2](https://github.com/pypdfium2-team/pypdfium2) (Apache-2.0 / BSD-3-Clause)
+and [pywin32](https://github.com/mhammond/pywin32) (PSF).
