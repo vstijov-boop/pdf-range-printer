@@ -1,0 +1,108 @@
+# PDF Range Printer
+
+Print different page ranges of a PDF with different settings, in one go.
+
+A typical engineering project has text pages in A4, drawings in A3 and a few
+large sheets, and every part needs its own pages per sheet, color and paper.
+Normal print dialogs handle one setting per print, so printing such a project
+means many trips through the dialog. PDF Range Printer keeps a **job list**:
+each job is a page range with its own settings, and **Print all** sends the
+whole list to the printer.
+
+![Screenshot](docs/screenshot.png)
+
+## Features
+
+- **Page thumbnails.** Select pages with click, Shift+click or Ctrl+click,
+  or type a range such as `74-489` or `1-5,8,20-`.
+- **Per job settings.** Pages per sheet (1, 2, 4, 6, 9), orientation,
+  color or black & white, A4 or A3 paper, two-sided printing, fit to sheet or
+  actual size, copies and print quality.
+- **Sheet preview.** See each sheet exactly as it will be printed.
+- **Suggest jobs by page size.** The program groups pages by size and
+  orientation (A4 portrait, A3 landscape, A1…) and creates the jobs from
+  rules you set once per size. It can keep the page order, with a separate job
+  for each run of pages.
+- **Coverage check.** Thumbnails show which job each page is in. Pages that
+  are in no job, or in several jobs, are listed, and you get a warning before
+  printing. **Pages not in any job…** lists the missing pages by run and page
+  size: add each run as a job, or exclude it from printing (for example large
+  sheets that go to a plotter). Excluded pages are marked and no longer
+  reported as missing.
+- **Order check.** Jobs that start at a lower page than a job above them are
+  marked, and **Sort** puts the list in page order (also offered before
+  printing).
+- **Several PDFs in one list.** For example the report, the calculations and
+  the drawings of one project.
+- **Sets.** Print the whole job list several times, one complete set after
+  another.
+- **Profiles and memory.** Save a job list as a profile and load it later;
+  the program also remembers the job list for each PDF file name, so a new
+  revision of the same file comes with its jobs ready.
+- **Languages.** English and Bosnian / Croatian / Serbian. Other languages can
+  be added in the `S` table at the top of the source file.
+- Annotations (comments, stamps, signatures) are printed.
+
+## Installation (Windows)
+
+1. Install Python 3.10 or newer, for example with
+   `winget install Python.Python.3.12`.
+2. Download this repository (Code → Download ZIP) and unpack it.
+3. Double-click **run.bat**. The first run installs the required packages
+   (PySide6 and PyMuPDF) into `%LOCALAPPDATA%\PDFRangePrinter`; later runs just
+   start the program.
+
+You can also drag PDF files onto `run.bat`, or put a shortcut to it in the
+*Send to* menu (`shell:sendto`).
+
+**Standalone version:** `build_exe.bat` builds `dist\PDF Range Printer\` with
+PyInstaller. That folder runs on PCs without Python.
+
+Linux and macOS: `pip install -r requirements.txt`, then
+`python pdf_range_printer.pyw`.
+
+## How printing works
+
+Pages are rendered by PyMuPDF and sent through the Qt print system to the
+Windows printer driver; no other PDF program is needed. Each job is a separate
+print job in the printer queue, named after the file and the range. Copies are
+sent as collated sets, because some printer drivers ignore the copy count.
+
+Pages are printed as images at 300 or 600 dpi. This works with every printer,
+but large jobs are bigger in the queue than vector printing would be.
+
+## Usage
+
+1. **Add PDF…** (or drag PDF files into the window).
+2. Select pages and set up printing, then **Add to job list**.
+   Or click **Suggest jobs by page size…** to let the program create them.
+3. Check the coverage note under the thumbnails, then **Print all**.
+
+Click a job to load it back into the form; change it and use **Update
+selected**.
+
+---
+
+## Na našem jeziku
+
+Program štampa različite opsege strana jednog ili više PDF-ova, svaki sa svojim
+podešavanjima: strana po listu, orijentacija, boja, A4 ili A3, obostrana
+štampa, kopije. Opsezi se slažu u listu zadataka koja se šalje na štampu
+odjednom.
+
+**Instalacija:** instaliraj Python (`winget install Python.Python.3.12`),
+raspakuj repozitorijum i dvoklikni **run.bat**. Jezik se bira gore desno u
+programu.
+
+Mogućnosti: sličice strana, prikaz lista prije štampe, predlog zadataka po
+formatu strana, provjera da li je svaka strana u nekom zadatku (s mogućnošću da se veliki
+formati za ploter isključe iz štampe), provjera
+redoslijeda zadataka po stranama uz sortiranje, više PDF-ova u
+jednoj listi, štampa više kompleta, profili i automatsko pamćenje liste po
+imenu fajla.
+
+## License
+
+GNU Affero General Public License v3.0, see [LICENSE](LICENSE).
+The program uses [PyMuPDF](https://github.com/pymupdf/PyMuPDF) (AGPL-3.0) and
+[PySide6](https://doc.qt.io/qtforpython-6/) (LGPL-3.0).
