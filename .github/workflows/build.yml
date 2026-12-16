@@ -24,7 +24,6 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
       - name: Vector printing smoke test (Microsoft Print to PDF)
-        continue-on-error: true
         run: python tests/win_print_smoke.py
         env:
           QT_QPA_PLATFORM: offscreen
