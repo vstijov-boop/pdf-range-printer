@@ -57,6 +57,10 @@ whole list to the printer.
   printer does not offer, pages left out and pages in several jobs are listed
   in the print confirmation. If a job fails, you can try it again, skip it or
   stop.
+- **Command line for scripts and AI assistants.** `prp project.pdf --job
+  "46-88:nup=2,gray,fit" --skip 1-45 --save out.pdf`, `--check` for the paper count
+  and warnings, `--json` output, and printing only with `--yes`. See
+  [docs/CLI.md](docs/CLI.md).
 - **Shortcuts.** Ctrl+O add PDF, Ctrl+P print all, Ctrl+S save profile,
   Delete removes the selected job.
 - **Languages.** English and Bosnian / Croatian / Serbian. Other languages can
@@ -66,7 +70,8 @@ whole list to the printer.
 ## Installation (Windows)
 
 **Ready to run:** download `PDF-Range-Printer-windows.zip` from
-[Releases](../../releases), unpack it and start `PDF Range Printer.exe`.
+[Releases](../../releases), unpack it and start `PDF Range Printer.exe`
+(`prp.exe` in the same folder is the command line).
 No Python needed. The `.sha256` file next to it holds the checksum
 (`Get-FileHash PDF-Range-Printer-windows.zip` in PowerShell shows it).
 
@@ -83,7 +88,10 @@ You can also drag PDF files onto `run.bat`, or put a shortcut to it in the
 *Send to* menu (`shell:sendto`).
 
 **Standalone version:** `build_exe.bat` builds `dist\PDF Range Printer\` with
-PyInstaller. That folder runs on PCs without Python.
+PyInstaller (`pdf_range_printer.spec`: both programs, without the unused parts of
+Qt and PyMuPDF). That folder runs on PCs without Python.
+
+**Command line from source:** `prp.bat ...` after `run.bat` has run once.
 
 Linux and macOS: `pip install -r requirements.txt`, then
 `python pdf_range_printer.pyw`.
@@ -127,7 +135,8 @@ programu.
 Mogućnosti: sličice strana, prikaz lista prije štampe, predlog zadataka po
 formatu strana, vektorska štampa (oštre linije crteža, mali red štampe),
 snimanje cijele liste u jedan PDF za provjeru, ponovno učitavanje nove
-revizije PDF-a, provjera štampača prije štampe i nastavak poslije greške, broj listova po formatu prije
+revizije PDF-a, provjera štampača prije štampe i nastavak poslije greške, komandna linija
+(`prp`) za skripte i AI asistente, broj listova po formatu prije
 štampe, provjera da li je svaka strana u nekom zadatku (s mogućnošću da se veliki
 formati za ploter isključe iz štampe), provjera
 redoslijeda zadataka po stranama uz sortiranje, više PDF-ova u
@@ -135,6 +144,10 @@ jednoj listi, štampa više kompleta, profili i automatsko pamćenje liste po
 imenu fajla.
 
 ## Development
+
+Code: `prp_core.py` (page ranges, job checks, layout, vector printing; no Qt),
+`prp_qt.py` (printing as images through Qt), `pdf_range_printer.pyw` (the window),
+`prp_cli.py` (the command line).
 
 `python -m pytest` runs the tests (page ranges, profiles, layout, vector
 sheets, copies and two-sided printing). GitHub Actions runs them on Windows

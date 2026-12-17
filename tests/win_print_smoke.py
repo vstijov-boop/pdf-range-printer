@@ -1,8 +1,6 @@
 """Windows only: prints test jobs to "Microsoft Print to PDF" with the vector path and
 with the 300 dpi path, and checks the results. Used by the GitHub build:
 python tests/win_print_smoke.py"""
-import importlib.machinery
-import importlib.util
 import os
 import sys
 import tempfile
@@ -11,10 +9,10 @@ import pymupdf
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import QApplication
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-loader = importlib.machinery.SourceFileLoader("prp", os.path.join(HERE, "..", "pdf_range_printer.pyw"))
-prp = importlib.util.module_from_spec(importlib.util.spec_from_loader("prp", loader))
-loader.exec_module(prp)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import prp_core as prp  # noqa: E402
+import prp_qt  # noqa: E402
+
 assert prp.VECTOR_OK, "vector printing is not available"
 PRINTER = "Microsoft Print to PDF"
 
@@ -51,6 +49,6 @@ printer = QPrinter(info, QPrinter.HighResolution)
 out = os.path.join(tmp, "raster.pdf")
 printer.setOutputFileName(out)
 printer.setResolution(300)
-assert prp.print_job(printer, doc, dict(prp.DEFAULT_JOB, range="1-4", nup=4))
+assert prp_qt.print_job(printer, doc, dict(prp.DEFAULT_JOB, range="1-4", nup=4))
 check("raster", out, 1, False)
 print("OK")

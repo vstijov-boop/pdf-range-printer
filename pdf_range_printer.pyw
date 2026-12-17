@@ -9,23 +9,12 @@ import json
 import math
 import os
 import sys
-import tempfile
 
 import pymupdf
-
-try:  # vector printing on Windows: PDFium draws pages straight into the printer's device context
-    import pypdfium2 as pdfium
-    import pypdfium2.raw as pdfium_c
-    import win32con
-    import win32gui
-    import win32print
-    VECTOR_OK = hasattr(pdfium_c, "FPDF_RenderPage")
-except ImportError:
-    VECTOR_OK = False
-from PySide6.QtCore import (QLocale, QMarginsF, QRect, QRectF, QSettings, QSize,
+from PySide6.QtCore import (QRect, QRectF, QSettings, QSize,
                             QStandardPaths, Qt, QTimer)
 from PySide6.QtCore import QEvent
-from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QKeySequence, QPageLayout, QPageSize,
+from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QKeySequence,
                            QPainter, QPen, QPixmap, QShortcut)
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
@@ -36,626 +25,25 @@ from PySide6.QtWidgets import (
     QSplitter, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget)
 
-APP_NAME = "PDF Range Printer"
-VERSION = "1.3.0"
+import prp_core as core
+from prp_core import (
+    COLOR, DEFAULT_JOB, DUPLEX, LANGS,
+    NUP, ORIENT, PAPER, QUALITY, SCALE, VECTOR_OK,
+    VERSION, clean_job, close_pdf_doc, coverage_map, fingerprint,
+    format_range, job_sheets, label, make_sheets, open_pdf, page_format,
+    paper_sheets, parse_range, print_job_vector, set_language, sheet_landscape, system_language,
+    tr, unordered)
+from prp_qt import paint_sheet, print_job, printer_limits
 
-# --------------------------------------------------------------------------
-# Languages. To add a language: add it to LANGS and a column to every entry.
-# --------------------------------------------------------------------------
-LANGS = [("bcs", "Bosanski / Hrvatski / Srpski"), ("en", "English")]
-LANG = 1
-
-S = {
-    "app_title": ("PDF štampa po opsezima", "PDF Range Printer"),
-    "language": ("Jezik", "Language"),
-    "documents": ("Dokumenti", "Documents"),
-    "add_pdf": ("Dodaj PDF…", "Add PDF…"),
-    "close_pdf": ("Zatvori izabrani", "Close selected"),
-    "select_hint": ("Klik, Shift+klik ili Ctrl+klik za izbor strana",
-                    "Click, Shift+click or Ctrl+click to select pages"),
-    "preview": ("Prikaz lista prije štampe", "Sheet preview"),
-    "settings": ("Podešavanja opsega", "Range settings"),
-    "printer": ("Štampač", "Printer"),
-    "pages": ("Strane", "Pages"),
-    "per_sheet": ("Strana po listu", "Pages per sheet"),
-    "orientation": ("Orijentacija", "Orientation"),
-    "color": ("Boja", "Color"),
-    "paper": ("Papir", "Paper"),
-    "duplex": ("Obostrano", "Two-sided"),
-    "size": ("Veličina", "Size"),
-    "copies": ("Kopija", "Copies"),
-    "quality": ("Kvalitet", "Quality"),
-    "range_ph": ("npr. 74-489 ili 1-5,8", "e.g. 74-489 or 1-5,8"),
-    "add_job": ("＋  Dodaj u listu zadataka", "＋  Add to job list"),
-    "suggest": ("Predloži zadatke po formatu strana…", "Suggest jobs by page size…"),
-    "jobs": ("Lista zadataka", "Job list"),
-    "col_file": ("Fajl", "File"),
-    "col_pages": ("Strane", "Pages"),
-    "col_nup": ("Po listu", "Per sheet"),
-    "col_color": ("Boja", "Color"),
-    "col_paper": ("Papir", "Paper"),
-    "col_copies": ("Kop.", "Copies"),
-    "update": ("Izmijeni izabrani", "Update selected"),
-    "duplicate": ("Dupliraj", "Duplicate"),
-    "remove": ("Ukloni", "Remove"),
-    "sort": ("Sortiraj", "Sort"),
-    "sort_tip": ("Poređaj zadatke po fajlu i prvoj strani opsega",
-                 "Order jobs by file and by the first page of the range"),
-    "order_warn": ("⚠ Zadaci {list} nisu po redu strana. „Sortiraj“ ih poređa.",
-                   "⚠ Jobs {list} are not in page order. \"Sort\" puts them in order."),
-    "order_row": ("Ovaj zadatak počinje stranom manjom od nekog zadatka iznad njega.",
-                  "This job starts at a lower page than a job above it."),
-    "order_print": ("Zadaci {list} nisu po redu strana, pa će odštampani listovi biti izmiješani.",
-                    "Jobs {list} are not in page order, so the printed sheets will be out of order."),
-    "sort_print": ("Sortiraj pa štampaj", "Sort, then print"),
-    "print_as_is": ("Štampaj ovako", "Print as is"),
-    "top": ("⤒ Na vrh", "⤒ To top"),
-    "bottom": ("⤓ Na dno", "⤓ To bottom"),
-    "save_profile": ("Snimi profil…", "Save profile…"),
-    "load_profile": ("Učitaj profil…", "Load profile…"),
-    "sets": ("Kompleta (cijela lista)", "Sets (whole list)"),
-    "print_all": ("ŠTAMPAJ SVE", "PRINT ALL"),
-    "orient_auto": ("Automatski", "Automatic"),
-    "orient_portrait": ("Uspravno", "Portrait"),
-    "orient_landscape": ("Položeno", "Landscape"),
-    "gray": ("Crno-bijelo", "Black & white"),
-    "colour": ("U boji", "Color"),
-    "bw_short": ("C/B", "B/W"),
-    "dup_none": ("Jednostrano", "One-sided"),
-    "dup_long": ("Obostrano, duža ivica", "Two-sided, long edge"),
-    "dup_short": ("Obostrano, kraća ivica", "Two-sided, short edge"),
-    "fit": ("Uklopi u list", "Fit to sheet"),
-    "actual": ("Stvarna veličina (samo 1 po listu)", "Actual size (1 per sheet only)"),
-    "q300": ("300 dpi", "300 dpi"),
-    "q600": ("600 dpi (sporije)", "600 dpi (slower)"),
-    "q_vector": ("Vektorski (oštrije, brže)", "Vector (sharper, faster)"),
-    "quality_tip": ("Vektorski: strane idu štampaču kao linije i tekst, bez pretvaranja u sliku. "
-                    "Ako neki štampač ne odštampa dobro, izaberi 300 dpi.",
-                    "Vector: pages go to the printer as lines and text, not as images. "
-                    "If a printer has trouble, choose 300 dpi."),
-    "no_vector": ("Vektorska štampa radi samo na Windowsu s paketima pypdfium2 i pywin32. "
-                  "Ovi zadaci se štampaju kao slika od 300 dpi.",
-                  "Vector printing needs Windows with the pypdfium2 and pywin32 packages. "
-                  "These jobs are printed as 300 dpi images."),
-    "export_pdf": ("Snimi listu kao PDF…", "Save list as PDF…"),
-    "export_tip": ("Cijela lista u jednom PDF-u, s rasporedom kao na štampi (jedan komplet, "
-                   "boja se ne mijenja). Za provjeru prije štampe.",
-                   "The whole list in one PDF, laid out as printed (one set, colors unchanged). "
-                   "Use it to check before printing."),
-    "exported": ("Snimljeno: {f}\n{n} listova", "Saved: {f}\n{n} sheets"),
-    "sheet_count": ("{fmt}: {n} listova", "{fmt}: {n} sheets"),
-    "portrait": ("uspravno", "portrait"),
-    "landscape": ("položeno", "landscape"),
-    "prev_sheet": ("◀  Prethodni list", "◀  Previous sheet"),
-    "next_sheet": ("Sljedeći list  ▶", "Next sheet  ▶"),
-    "nav_tip": ("Kreće se kroz listove izabranog opsega. Za kretanje kroz cijeli dokument "
-                "klikni sličicu i koristi strelice ← → na tastaturi.",
-                "Moves through the sheets of the selected range. To browse the whole document, "
-                "click a thumbnail and use the ← → keys."),
-    "sheet_info": ("List {i} / {n}   ({p} str.)", "Sheet {i} / {n}   ({p} pages)"),
-    "err_range": ("Neispravan opseg: „{part}“", "Invalid range: \"{part}\""),
-    "err_outside": ("„{part}“ je izvan dokumenta (1-{n}).",
-                    "\"{part}\" is outside the document (1-{n})."),
-    "err_empty": ("Opseg je prazan.", "The range is empty."),
-    "error": ("Greška", "Error"),
-    "err_open": ("Ne mogu otvoriti PDF:\n{f}\n\n{e}", "Cannot open PDF:\n{f}\n\n{e}"),
-    "err_pass": ("PDF je zaštićen lozinkom.", "The PDF is password protected."),
-    "err_nopages": ("PDF nema strana.", "The PDF has no pages."),
-    "err_rejected": ("Štampač nije prihvatio posao.", "The printer did not accept the job."),
-    "err_aborted": ("Štampač je prekinuo posao.", "The printer aborted the job."),
-    "err_state": ("Štampač je prijavio grešku.", "The printer reported an error."),
-    "open_first": ("Prvo otvori PDF.", "Open a PDF first."),
-    "need_jobs": ("Otvori PDF i dodaj bar jedan zadatak.", "Open a PDF and add at least one job."),
-    "no_printer": ("Nema dostupnog štampača.", "No printer is available."),
-    "print": ("Štampa", "Print"),
-    "confirm_print": ("Zadataka: {j}\nKompleta: {s}\nŠtampač: {p}\n\nPapir:\n{paper}\n\nPoslati na štampu?",
-                      "Jobs: {j}\nSets: {s}\nPrinter: {p}\n\nPaper:\n{paper}\n\nSend to the printer?"),
-    "sending": ("Šaljem list {i} od {n}", "Sending sheet {i} of {n}"),
-    "cancel": ("Prekini", "Cancel"),
-    "canceled": ("Štampa je prekinuta kod zadatka {n}.", "Printing was cancelled at job {n}."),
-    "done": ("Svi zadaci su predati u red štampača.", "All jobs were sent to the printer queue."),
-    "finished": ("Gotovo", "Done"),
-    "yes": ("Da", "Yes"),
-    "no": ("Ne", "No"),
-    "coverage": ("Pokriveno zadacima: {c} od {n} strana", "Covered by jobs: {c} of {n} pages"),
-    "cov_missing": ("Bez zadatka: {u}", "Not in any job: {u}"),
-    "add_missing": ("Strane bez zadatka…", "Pages not in any job…"),
-    "add_missing_tip": ("Dodaj ih u zadatke ili ih isključi iz štampe (npr. veliki formati za ploter)",
-                        "Add them to jobs or exclude them from printing (e.g. large sheets for a plotter)"),
-    "unexclude": ("Vrati isključene strane", "Restore excluded pages"),
-    "cov_excluded": ("Isključeno iz štampe: {x}", "Excluded from printing: {x}"),
-    "miss_title": ("Strane bez zadatka — {f}", "Pages not in any job — {f}"),
-    "miss_hint": ("Za svaki niz izaberi šta da se radi. Isključene strane se ne štampaju ovdje "
-                  "i ne prijavljuju se kao izostavljene.",
-                  "Choose what to do with each run. Excluded pages are not printed here "
-                  "and are no longer reported as missing."),
-    "miss_action": ("Akcija", "Action"),
-    "act_add": ("Dodaj zadatak", "Add job"),
-    "act_exclude": ("Isključi (npr. ploter)", "Exclude (e.g. plotter)"),
-    "act_skip": ("Ostavi za kasnije", "Leave for later"),
-    "apply": ("Primijeni", "Apply"),
-    "cov_dup": ("U više zadataka: {d}", "In several jobs: {d}"),
-    "restored": ("{f}: vraćena zapamćena lista ({n} zad.)", "{f}: restored remembered jobs ({n})"),
-    "close_confirm": ("Zatvoriti {f} i ukloniti njegove zadatke ({n})?",
-                      "Close {f} and remove its jobs ({n})?"),
-    "profile": ("Profil", "Profile"),
-    "profile_filter": ("Profil (*.json)", "Profile (*.json)"),
-    "profile_bad": ("Fajl nije profil ovog programa.", "The file is not a profile of this program."),
-    "profile_missing": ("Ovi fajlovi iz profila nisu pronađeni, njihovi zadaci su preskočeni:\n\n{list}",
-                        "These files from the profile were not found, their jobs were skipped:\n\n{list}"),
-    "auto_title": ("Predlog zadataka po formatu — {f}", "Suggest jobs by page size — {f}"),
-    "auto_hint": ("Program je razvrstao strane po formatu. Podesi štampu za svaki format.",
-                  "Pages are grouped by size. Set up printing for each size."),
-    "auto_format": ("Format", "Page size"),
-    "auto_count": ("Strana", "Pages"),
-    "auto_include": ("Uključi", "Include"),
-    "keep_order": ("Poštuj redoslijed strana (poseban zadatak za svaki niz)",
-                   "Keep page order (a separate job for each run of pages)"),
-    "replace_jobs": ("Zamijeni postojeće zadatke ovog fajla", "Replace existing jobs of this file"),
-    "create": ("Napravi zadatke", "Create jobs"),
-    "pdf_filter": ("PDF (*.pdf)", "PDF (*.pdf)"),
-    "bad_value": ("Zadatak {n}: polje „{k}“ ima nedozvoljenu vrijednost {v}. Dozvoljeno: {ok}.",
-                  "Job {n}: field \"{k}\" has an invalid value {v}. Allowed: {ok}."),
-    "bad_field": ("Zadatak {n}: nedostaje ili je neispravno polje „{k}“.",
-                  "Job {n}: field \"{k}\" is missing or invalid."),
-    "bad_sets": ("Broj kompleta mora biti cijeli broj od 1 do 99, a ne {v}.",
-                 "The number of sets must be a whole number from 1 to 99, not {v}."),
-    "bad_range": ("Zadatak {n} ({f}): {e}", "Job {n} ({f}): {e}"),
-    "load_mode": ("Lista već ima {n} zadataka. Šta da uradim sa zadacima iz profila?",
-                  "The list already has {n} jobs. What should be done with the jobs from the profile?"),
-    "replace": ("Zamijeni listu", "Replace the list"),
-    "append": ("Dodaj na kraj", "Add to the end"),
-    "fp_changed": ("{f} nije isti kao fajl za koji je lista zapamćena:\n{d}\n\nIpak vratiti zapamćenu listu ({n} zad.)?",
-                   "{f} is not the same as the file the jobs were remembered for:\n{d}\n\nRestore the remembered jobs ({n}) anyway?"),
-    "fp_pages": ("broj strana: bilo {a}, sada {b}", "pages: was {a}, now {b}"),
-    "fp_formats": ("formati strana su drugačiji", "page sizes are different"),
-    "reload": ("Učitaj ponovo", "Reload"),
-    "reload_tip": ("Učitaj novu verziju izabranog PDF-a s diska", "Load the new version of the selected PDF from disk"),
-    "changed_disk": ("{f} je izmijenjen na disku.\nUčitati novu verziju?",
-                     "{f} has changed on disk.\nLoad the new version?"),
-    "reload_bad": ("Ovi zadaci ne odgovaraju novoj verziji (ima {n} strana) i uklonjeni su:\n{list}",
-                   "These jobs do not fit the new version ({n} pages) and were removed:\n{list}"),
-    "reload_formats": ("Formati strana u novoj verziji su drugačiji. Provjeri zadatke.",
-                       "Page sizes in the new version are different. Check the jobs."),
-    "reloaded": ("{f}: učitana nova verzija", "{f}: new version loaded"),
-    "check_title": ("Prije štampe provjeri:", "Check before printing:"),
-    "chk_paper": ("štampač ne nudi papir {p} (zadaci {list})", "the printer does not offer {p} paper (jobs {list})"),
-    "chk_duplex": ("štampač ne prijavljuje obostranu štampu (zadaci {list})",
-                   "the printer does not report two-sided printing (jobs {list})"),
-    "chk_color": ("štampač ne prijavljuje štampu u boji (zadaci {list})",
-                  "the printer does not report color printing (jobs {list})"),
-    "chk_missing": ("strane bez zadatka — {list}", "pages not in any job — {list}"),
-    "chk_dup": ("strane u više zadataka — {list}", "pages in several jobs — {list}"),
-    "job_failed": ("Zadatak {n} ({r}) nije poslat:\n{e}\n\nPoslato je {done} od {total} zadataka.",
-                   "Job {n} ({r}) was not sent:\n{e}\n\n{done} of {total} jobs were sent."),
-    "retry": ("Pokušaj ponovo", "Try again"),
-    "skip_job": ("Preskoči i nastavi", "Skip and continue"),
-    "stop": ("Prekini štampu", "Stop printing"),
-    "exporting": ("Pravim list {i} od {n}", "Building sheet {i} of {n}"),
-    "keys_tip": ("Prečica: {k}", "Shortcut: {k}"),
-}
-
-
-def tr(key, **kw):
-    text = S[key][LANG]
-    return text.format(**kw) if kw else text
-
-
-def set_language(code):
-    global LANG
-    LANG = next((i for i, (c, _) in enumerate(LANGS) if c == code), 1)
-
-
-def system_language():
-    return "bcs" if QLocale.system().name()[:2] in ("bs", "hr", "sr", "sh", "cn") else "en"
-
-
-ORIENT = [("orient_auto", "auto"), ("orient_portrait", "portrait"), ("orient_landscape", "landscape")]
-COLOR = [("gray", "gray"), ("colour", "color")]
-NUP = [("1", 1), ("2", 2), ("4", 4), ("6", 6), ("9", 9)]
-DUPLEX = [("dup_none", "none"), ("dup_long", "long"), ("dup_short", "short")]
-PAPER = [("A4", "A4"), ("A3", "A3")]
-SCALE = [("fit", "fit"), ("actual", "actual")]
-QUALITY = [("q300", 300), ("q600", 600), ("q_vector", "vector")]
-
-DEFAULT_JOB = dict(range="", orient="auto", color="gray", nup=1, paper="A4",
-                   duplex="none", scale="fit", copies=1, quality=300)
 JOB_COLORS = ["#2563eb", "#16a34a", "#d97706", "#9333ea", "#0891b2",
               "#db2777", "#65a30d", "#ea580c", "#4f46e5", "#0d9488"]
 DUP_COLOR = "#dc2626"
-ISO = [("A0", 841, 1189), ("A1", 594, 841), ("A2", 420, 594),
-       ("A3", 297, 420), ("A4", 210, 297), ("A5", 148, 210)]
 
 
 def job_color(job):
     """Each job keeps its color when the list is sorted or reordered."""
     return JOB_COLORS[job.get("cid", 0) % len(JOB_COLORS)]
 
-
-def label(key):
-    return tr(key) if key in S else key
-
-
-# --------------------------------------------------------------------------
-# Pages, ranges and sheet layout
-# --------------------------------------------------------------------------
-def parse_range(text, n):
-    """'1-5,8,20-' -> list of page numbers. Raises ValueError on bad input."""
-    pages = []
-    for part in text.replace(" ", "").replace(";", ",").split(","):
-        if not part:
-            continue
-        try:
-            if "-" in part:
-                a, b = part.split("-", 1)
-                a = int(a) if a else 1
-                b = int(b) if b else n
-            else:
-                a = b = int(part)
-        except ValueError:
-            raise ValueError(tr("err_range", part=part))
-        if not (1 <= a <= n and 1 <= b <= n):
-            raise ValueError(tr("err_outside", part=part, n=n))
-        step = 1 if a <= b else -1
-        pages += range(a, b + step, step)
-    if not pages:
-        raise ValueError(tr("err_empty"))
-    return pages
-
-
-def format_range(pages):
-    """[1,2,3,7] -> '1-3,7'"""
-    out, i = [], 0
-    while i < len(pages):
-        j = i
-        while j + 1 < len(pages) and pages[j + 1] == pages[j] + 1:
-            j += 1
-        out.append(str(pages[i]) if i == j else f"{pages[i]}-{pages[j]}")
-        i = j + 1
-    return ",".join(out)
-
-
-def page_format(page):
-    """-> ('A3', 'landscape') or ('420×891 mm', 'portrait')"""
-    w, h = page.rect.width * 25.4 / 72, page.rect.height * 25.4 / 72
-    s, l = sorted((w, h))
-    name = next((n for n, a, b in ISO if abs(s - a) <= 6 and abs(l - b) <= 6),
-                f"{s:.0f}×{l:.0f} mm")
-    return name, "landscape" if w > h else "portrait"
-
-
-def sheet_landscape(doc, job, pages):
-    if job["orient"] != "auto":
-        return job["orient"] == "landscape"
-    r = doc[pages[0] - 1].rect
-    wide = r.width > r.height
-    # with 2 or 6 pages per sheet the sheet is turned against the pages
-    return not wide if job["nup"] in (2, 6) else wide
-
-
-def grid(nup, landscape):
-    cols, rows = {1: (1, 1), 2: (1, 2), 4: (2, 2), 6: (2, 3), 9: (3, 3)}[nup]
-    return (rows, cols) if landscape else (cols, rows)
-
-
-def paint_sheet(painter, area, doc, pages, job, dpi):
-    """Draws one sheet. Used for both the screen preview and the printer.
-    area = printable area in device pixels, dpi = device resolution."""
-    nup = job["nup"]
-    cols, rows = grid(nup, area.width() > area.height())
-    gap = 0 if nup == 1 else dpi * 3 / 25.4
-    cw = (area.width() - gap * (cols - 1)) / cols
-    ch = (area.height() - gap * (rows - 1)) / rows
-    gray = job["color"] == "gray"
-    painter.save()
-    painter.setClipRect(area)
-    for k, p in enumerate(pages):
-        page = doc[p - 1]
-        r = page.rect
-        s = dpi / 72 if nup == 1 and job["scale"] == "actual" else min(cw / r.width, ch / r.height)
-        w, h = r.width * s, r.height * s
-        x = area.x() + (k % cols) * (cw + gap) + (cw - w) / 2
-        y = area.y() + (k // cols) * (ch + gap) + (ch - h) / 2
-        z = min(s, math.sqrt(40e6 / (r.width * r.height)))  # cap raster size
-        pix = page.get_pixmap(matrix=pymupdf.Matrix(z, z), alpha=False, annots=True,
-                              colorspace=pymupdf.csGRAY if gray else pymupdf.csRGB)
-        fmt = QImage.Format_Grayscale8 if gray else QImage.Format_RGB888
-        img = QImage(pix.samples, pix.width, pix.height, pix.stride, fmt)
-        painter.drawImage(QRectF(x, y, w, h), img)
-    painter.restore()
-
-
-def job_sheets(doc, job):
-    pages = parse_range(job["range"], len(doc))
-    return math.ceil(len(pages) / job["nup"])
-
-
-PAPER_PT = {"A4": (595.276, 841.89), "A3": (841.89, 1190.551)}
-MARGIN_PT = 5 * 72 / 25.4
-def open_pdf(path):
-    """Opens a PDF from memory, so the file on disk stays free (a new revision can be
-    saved over it while the program is open). Raises ValueError for unusable files."""
-    with open(path, "rb") as f:
-        data = f.read()
-    doc = pymupdf.open(stream=data, filetype="pdf")
-    if doc.needs_pass:
-        raise ValueError(tr("err_pass"))
-    if not len(doc):
-        raise ValueError(tr("err_nopages"))
-    doc.prp_bytes, doc.prp_mtime = data, os.path.getmtime(path)
-    return doc
-
-
-def close_pdf_doc(doc):
-    copy = getattr(doc, "prp_baked", None)
-    if copy is not None:
-        copy.close()
-    doc.close()
-
-
-def baked(doc):
-    """Copy of the document with annotations turned into page content (they are printed).
-    Made only when a job is printed as vector or exported, then kept with the document."""
-    copy = getattr(doc, "prp_baked", None)
-    if copy is None:
-        data = getattr(doc, "prp_bytes", None)
-        copy = pymupdf.open(stream=data, filetype="pdf") if data else pymupdf.open(doc.name)
-        copy.bake()
-        for page in copy:  # show_pdf_page ignores /Rotate: turn the content itself
-            if page.rotation:
-                page.remove_rotation()
-        doc.prp_baked = copy
-    return copy
-
-
-def make_sheets(doc, job, pages=None, progress=None):
-    """Vector sheets of one job: a new PDF with one page per sheet of paper,
-    the source pages placed on it as on the printout (same layout as paint_sheet).
-    progress() is called before each sheet; if it returns False, None is returned."""
-    pages = pages or parse_range(job["range"], len(doc))
-    src = baked(doc)
-    w, h = PAPER_PT[job["paper"]]
-    if sheet_landscape(doc, job, pages):
-        w, h = h, w
-    nup, m = job["nup"], MARGIN_PT
-    cols, rows = grid(nup, w > h)
-    gap = 0 if nup == 1 else 3 * 72 / 25.4
-    cw = (w - 2 * m - gap * (cols - 1)) / cols
-    ch = (h - 2 * m - gap * (rows - 1)) / rows
-    out = pymupdf.open()
-    for i in range(0, len(pages), nup):
-        if progress is not None and not progress():
-            out.close()
-            return None
-        sheet = out.new_page(width=w, height=h)
-        for k, p in enumerate(pages[i:i + nup]):
-            r = src[p - 1].rect
-            s = 1 if nup == 1 and job["scale"] == "actual" else min(cw / r.width, ch / r.height)
-            pw, ph = r.width * s, r.height * s
-            x = m + (k % cols) * (cw + gap) + (cw - pw) / 2
-            y = m + (k // cols) * (ch + gap) + (ch - ph) / 2
-            sheet.show_pdf_page(pymupdf.Rect(x, y, x + pw, y + ph), src, p - 1)
-    return out
-
-
-def paper_sheets(doc, job):
-    """Sheets of paper for one copy of a job (two-sided: two sides per sheet)."""
-    sides = job_sheets(doc, job)
-    return sides if job["duplex"] == "none" else math.ceil(sides / 2)
-
-
-def unordered(firsts):
-    """firsts = [(file, first page)] in list order -> indexes that break page order."""
-    bad, top = set(), {}
-    for i, (f, p) in enumerate(firsts):
-        if p < top.get(f, 0):
-            bad.add(i)
-        top[f] = max(top.get(f, 0), p)
-    return bad
-
-
-ALLOWED = {"orient": [d for _, d in ORIENT], "color": [d for _, d in COLOR],
-           "nup": [d for _, d in NUP], "paper": [d for _, d in PAPER],
-           "duplex": [d for _, d in DUPLEX], "scale": [d for _, d in SCALE],
-           "quality": [d for _, d in QUALITY]}
-
-
-def _int(v, lo, hi):
-    """Whole number in [lo, hi] (also from a string such as "2"), else None."""
-    if isinstance(v, bool):
-        return None
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    return int(f) if f == int(f) and lo <= f <= hi else None
-
-
-def clean_job(j, n=None, pages=None):
-    """Checks one job from a profile or memory. Returns a clean copy with only the
-    known fields; raises ValueError with a readable message. n = job number for messages,
-    pages = page count of its PDF (to check the range)."""
-    if not isinstance(j, dict):
-        raise ValueError(tr("bad_field", n=n, k="job"))
-    out = dict(DEFAULT_JOB)
-    for k in ("range", "file"):
-        if k in j and not isinstance(j[k], str):
-            raise ValueError(tr("bad_field", n=n, k=k))
-    out["range"] = j.get("range", "")
-    if "file" in j:
-        out["file"] = j["file"]
-    for k, allowed in ALLOWED.items():
-        if k not in j:
-            continue
-        v = j[k]
-        if k in ("nup", "quality") and v != "vector":
-            v = _int(v, 1, 600)
-        if v not in allowed:
-            raise ValueError(tr("bad_value", n=n, k=k, v=json.dumps(j[k], ensure_ascii=False),
-                                ok=", ".join(map(str, allowed))))
-        out[k] = v
-    if "copies" in j:
-        out["copies"] = _int(j["copies"], 1, 99)
-        if out["copies"] is None:
-            raise ValueError(tr("bad_value", n=n, k="copies", v=json.dumps(j["copies"]), ok="1-99"))
-    if "cid" in j and _int(j["cid"], 0, 10 ** 6) is not None:
-        out["cid"] = _int(j["cid"], 0, 10 ** 6)
-    if out["scale"] == "actual" and out["nup"] != 1:
-        out["scale"] = "fit"
-    if pages is not None:
-        try:
-            parse_range(out["range"], pages)
-        except ValueError as e:
-            raise ValueError(tr("bad_range", n=n, f=os.path.basename(out.get("file", "")), e=e))
-    return out
-
-
-def clean_sets(v):
-    sets = _int(v, 1, 99)
-    if sets is None:
-        raise ValueError(tr("bad_sets", v=json.dumps(v, ensure_ascii=False)))
-    return sets
-
-
-def fingerprint(doc):
-    """Page count and page sizes in short form, e.g. {'pages': 13, 'formats': 'A4P*8,A3L*3,A1L'}."""
-    runs = []
-    for page in doc:
-        name, orient = page_format(page)
-        key = name + ("L" if orient == "landscape" else "P")
-        if runs and runs[-1][0] == key:
-            runs[-1][1] += 1
-        else:
-            runs.append([key, 1])
-    return dict(pages=len(doc), formats=",".join(k if c == 1 else f"{k}*{c}" for k, c in runs))
-
-
-def coverage_map(jobs, n):
-    """jobs = [(index, range)] of one file -> {page: [job indexes]}"""
-    cov = {}
-    for idx, rng in jobs:
-        try:
-            pages = parse_range(rng, n)
-        except ValueError:
-            continue
-        for p in dict.fromkeys(pages):
-            cov.setdefault(p, []).append(idx)
-    return cov
-
-
-def _devmode(printer_name, job, landscape):
-    """Printer settings for one job: paper, orientation, color, duplex."""
-    handle = win32print.OpenPrinter(printer_name)
-    try:
-        dm = win32print.GetPrinter(handle, 2)["pDevMode"] or win32print.GetPrinter(handle, 8)["pDevMode"]
-        dm.PaperSize = win32con.DMPAPER_A3 if job["paper"] == "A3" else win32con.DMPAPER_A4
-        dm.Orientation = win32con.DMORIENT_LANDSCAPE if landscape else win32con.DMORIENT_PORTRAIT
-        dm.Color = win32con.DMCOLOR_MONOCHROME if job["color"] == "gray" else win32con.DMCOLOR_COLOR
-        dm.Duplex = {"none": win32con.DMDUP_SIMPLEX, "long": win32con.DMDUP_VERTICAL,
-                     "short": win32con.DMDUP_HORIZONTAL}[job["duplex"]]
-        dm.Copies = 1
-        dm.Fields |= (win32con.DM_PAPERSIZE | win32con.DM_ORIENTATION | win32con.DM_COLOR
-                      | win32con.DM_DUPLEX | win32con.DM_COPIES)
-        win32print.DocumentProperties(0, handle, printer_name, dm, dm,
-                                      win32con.DM_IN_BUFFER | win32con.DM_OUT_BUFFER)
-        return dm
-    finally:
-        win32print.ClosePrinter(handle)
-
-
-def print_job_vector(printer_name, doc, job, docname, progress=lambda: True, output=None):
-    """Windows only: the job's vector sheets are drawn by PDFium into the printer DC.
-    The sheets go through a temporary file, so they are not kept twice in memory."""
-    sheets_pdf = make_sheets(doc, job)
-    landscape = sheets_pdf[0].rect.width > sheets_pdf[0].rect.height
-    fd, tmp = tempfile.mkstemp(suffix=".pdf")
-    os.close(fd)
-    pdf = hdc = None
-    try:
-        sheets_pdf.save(tmp)
-        sheets_pdf.close()
-        pdf = pdfium.PdfDocument(tmp)
-        hdc = win32gui.CreateDC("WINSPOOL", printer_name, _devmode(printer_name, job, landscape))
-        if not hdc:
-            raise RuntimeError(tr("err_rejected"))
-        flags = pdfium_c.FPDF_PRINTING | pdfium_c.FPDF_ANNOT
-        if job["color"] == "gray":
-            flags |= pdfium_c.FPDF_GRAYSCALE
-        win32print.StartDoc(hdc, (docname, output, None, 0))
-        n = len(pdf)
-        try:
-            for copy in range(job["copies"]):
-                if copy and job["duplex"] != "none" and n % 2:
-                    win32print.StartPage(hdc)  # each two-sided copy starts on a new sheet
-                    win32print.EndPage(hdc)
-                for i in range(n):
-                    if not progress():
-                        win32print.AbortDoc(hdc)
-                        return False
-                    win32print.StartPage(hdc)
-                    # draw the whole sheet onto the physical paper; the printable area starts at the offset
-                    w = win32print.GetDeviceCaps(hdc, win32con.PHYSICALWIDTH)
-                    h = win32print.GetDeviceCaps(hdc, win32con.PHYSICALHEIGHT)
-                    x = win32print.GetDeviceCaps(hdc, win32con.PHYSICALOFFSETX)
-                    y = win32print.GetDeviceCaps(hdc, win32con.PHYSICALOFFSETY)
-                    page = pdf[i]
-                    pdfium_c.FPDF_RenderPage(hdc, page.raw, -x, -y, w, h, 0, flags)
-                    page.close()
-                    win32print.EndPage(hdc)
-        except Exception:
-            win32print.AbortDoc(hdc)
-            raise
-        win32print.EndDoc(hdc)
-    finally:
-        if not sheets_pdf.is_closed:
-            sheets_pdf.close()
-        if hdc:
-            win32gui.DeleteDC(hdc)
-        if pdf is not None:
-            pdf.close()
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-    return True
-
-
-def print_job(printer, doc, job, progress=lambda: True):
-    """Prints one job. Returns False if cancelled."""
-    pages = parse_range(job["range"], len(doc))
-    printer.setPageSize(QPageSize(QPageSize.A3 if job["paper"] == "A3" else QPageSize.A4))
-    printer.setPageOrientation(QPageLayout.Landscape if sheet_landscape(doc, job, pages)
-                               else QPageLayout.Portrait)
-    printer.setPageMargins(QMarginsF(5, 5, 5, 5), QPageLayout.Millimeter)
-    printer.setColorMode(QPrinter.GrayScale if job["color"] == "gray" else QPrinter.Color)
-    printer.setDuplex({"none": QPrinter.DuplexNone, "long": QPrinter.DuplexLongSide,
-                       "short": QPrinter.DuplexShortSide}[job["duplex"]])
-    nup = job["nup"]
-    sheets = [pages[i:i + nup] for i in range(0, len(pages), nup)]
-    printer.setCopyCount(1)  # copies are sent collated, some drivers ignore copy count
-    painter = QPainter()
-    if not painter.begin(printer):
-        raise RuntimeError(tr("err_rejected"))
-    try:
-        first = True
-        for copy in range(job["copies"]):
-            if copy and job["duplex"] != "none" and len(sheets) % 2:
-                printer.newPage()  # each two-sided copy starts on a new sheet
-            for sheet in sheets:
-                if not progress():
-                    printer.abort()
-                    return False
-                if not first and not printer.newPage():
-                    raise RuntimeError(tr("err_aborted"))
-                first = False
-                area = QRectF(printer.pageLayout().paintRectPixels(printer.resolution()))
-                area.moveTo(0, 0)
-                paint_sheet(painter, area, doc, sheet, job, printer.resolution())
-    finally:
-        painter.end()
-    if printer.printerState() == QPrinter.Error:
-        raise RuntimeError(tr("err_state"))
-    return True
 
 
 # --------------------------------------------------------------------------
@@ -1012,7 +400,7 @@ class Window(QMainWindow):
         self.lang = QComboBox()
         for code, name in LANGS:
             self.lang.addItem(name, code)
-        self.lang.setCurrentIndex(LANG)
+        self.lang.setCurrentIndex(core.LANG)
         self.lang.currentIndexChanged.connect(self.change_language)
         lang_row.addWidget(self.lang)
         rv.addLayout(lang_row)
@@ -1683,36 +1071,7 @@ class Window(QMainWindow):
             QMessageBox.warning(self, tr("error"), str(e))
 
     def read_profile(self, path):
-        """Reads and checks a whole profile before anything is changed.
-        Returns (jobs, excluded, sets, missing files)."""
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, list):  # version 1: jobs for the current PDF
-            if not self.path:
-                raise ValueError(tr("open_first"))
-            data = dict(sets=1, jobs=[dict(j, file=self.path) if isinstance(j, dict) else j for j in data])
-        if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
-            raise ValueError(tr("profile_bad"))
-        sets = clean_sets(data.get("sets", 1))
-        jobs = [clean_job(j, k) for k, j in enumerate(data["jobs"], 1)]
-        for k, j in enumerate(jobs, 1):
-            if not j.get("file"):
-                raise ValueError(tr("bad_field", n=k, k="file"))
-        excluded = data.get("excluded") or {}
-        if not isinstance(excluded, dict) or not all(isinstance(v, str) for v in excluded.values()):
-            raise ValueError(tr("bad_field", n="-", k="excluded"))
-        here = os.path.dirname(path)
-
-        def locate(f):
-            if os.path.exists(f):
-                return os.path.abspath(f)
-            alt = os.path.join(here, os.path.basename(f))  # project moved: look next to the profile
-            return os.path.abspath(alt) if os.path.exists(alt) else None
-
-        missing = sorted({j["file"] for j in jobs if locate(j["file"]) is None})
-        jobs = [dict(j, file=locate(j["file"])) for j in jobs if locate(j["file"])]
-        excluded = {locate(f): rng for f, rng in excluded.items() if locate(f)}
-        return jobs, excluded, sets, missing
+        return core.read_profile_file(path, self.path)
 
     def load_profile(self):
         path, _ = QFileDialog.getOpenFileName(self, tr("load_profile"), self.settings.value("dir", ""),
@@ -1735,15 +1094,8 @@ class Window(QMainWindow):
                 return
             append = box.clickedButton() is add_btn
         self.open_pdfs(sorted({j["file"] for j in jobs} - set(self.docs)))
-        errors = []
-        for k, j in enumerate(jobs, 1):  # ranges can be checked only with the PDFs open
-            if j["file"] not in self.docs:
-                missing.append(j["file"])
-                continue
-            try:
-                clean_job(j, k, len(self.docs[j["file"]]))
-            except ValueError as e:
-                errors.append(str(e))
+        missing += [j["file"] for j in jobs if j["file"] not in self.docs]
+        errors = core.check_ranges(jobs, self.docs)  # ranges can be checked only with the PDFs open
         if errors:
             QMessageBox.warning(self, tr("profile"), "\n".join(errors[:10]))
             return
@@ -1769,32 +1121,13 @@ class Window(QMainWindow):
     # ---------- printing ----------
     def print_checks(self, name):
         """Warnings shown in the print confirmation: printer abilities, pages left out or doubled."""
-        out = []
-        info = QPrinterInfo.printerInfo(name)
-        sizes = {ps.id() for ps in info.supportedPageSizes()}
-        for paper, sid in (("A4", QPageSize.A4), ("A3", QPageSize.A3)):
-            idx = [str(i + 1) for i, j in enumerate(self.jobs) if j["paper"] == paper]
-            if idx and sizes and sid not in sizes:
-                out.append(tr("chk_paper", p=paper, list=", ".join(idx)))
-        modes = info.supportedDuplexModes()
-        idx = [str(i + 1) for i, j in enumerate(self.jobs) if j["duplex"] != "none"]
-        if idx and modes and not any(m in (QPrinter.DuplexLongSide, QPrinter.DuplexShortSide,
-                                          QPrinter.DuplexAuto) for m in modes):
-            out.append(tr("chk_duplex", list=", ".join(idx)))
-        colors = info.supportedColorModes()
-        idx = [str(i + 1) for i, j in enumerate(self.jobs) if j["color"] == "color"]
-        if idx and colors and QPrinter.Color not in colors:
-            out.append(tr("chk_color", list=", ".join(idx)))
-        for path in self.files:
-            if not any(j["file"] == path for j in self.jobs):
-                continue
+        out = printer_limits(name, self.jobs)
+        for path, rep in core.page_report(self.jobs, self.docs, self.excluded).items():
             name_ = os.path.basename(path)
-            m = self.missing_pages(path)
-            if m:
-                out.append(tr("chk_missing", list=f"{name_}: {format_range(m)}"))
-            dup = sorted(p for p, js in self.coverage(path).items() if len(js) > 1)
-            if dup:
-                out.append(tr("chk_dup", list=f"{name_}: {format_range(dup)}"))
+            if rep["missing"]:
+                out.append(tr("chk_missing", list=f"{name_}: {format_range(rep['missing'])}"))
+            if rep["doubled"]:
+                out.append(tr("chk_dup", list=f"{name_}: {format_range(rep['doubled'])}"))
         return out
 
     def print_all(self):
@@ -1951,9 +1284,28 @@ def main():
     app.win = Window()
     app.win.show()
     pdfs = [a for a in sys.argv[1:] if a.lower().endswith(".pdf")]
+    if "--selftest" in sys.argv:  # used by the build: window, thumbnails and preview work
+        sys.exit(selftest(app, pdfs))
     if pdfs:
         app.win.open_pdfs(pdfs)
     sys.exit(app.exec())
+
+
+def selftest(app, pdfs):
+    import time
+    try:
+        win = app.win
+        win.open_pdfs(pdfs)
+        end = time.time() + 20
+        while win.thumb_timer.isActive() and time.time() < end:
+            app.processEvents()
+        win.draw_preview()
+        app.processEvents()
+        pm = win.preview.pixmap()
+        ok = bool(win.path) and pm is not None and not pm.isNull() and not win.thumb_timer.isActive()
+        return 0 if ok else 1
+    except Exception:
+        return 2
 
 
 if __name__ == "__main__":

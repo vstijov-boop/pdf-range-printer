@@ -5,11 +5,13 @@ set "PY=py -3"
 %PY% --version >nul 2>&1 || set "PY=python"
 %PY% -m venv "%~dp0.venv" || goto fail
 "%~dp0.venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r "%~dp0requirements.txt" -c "%~dp0constraints-build.txt" pyinstaller || goto fail
-"%~dp0.venv\Scripts\pyinstaller.exe" --noconfirm --windowed --name "PDF Range Printer" --collect-all pypdfium2 --collect-all pypdfium2_raw "%~dp0pdf_range_printer.pyw" || goto fail
+cd /d "%~dp0"
+".venv\Scripts\pyinstaller.exe" --noconfirm pdf_range_printer.spec || goto fail
 copy /y "%~dp0LICENSE" "%~dp0dist\PDF Range Printer\" >nul
 copy /y "%~dp0README.md" "%~dp0dist\PDF Range Printer\" >nul
+copy /y "%~dp0docs\CLI.md" "%~dp0dist\PDF Range Printer\" >nul
 echo.
-echo Done: dist\PDF Range Printer\PDF Range Printer.exe
+echo Done: dist\PDF Range Printer\  (PDF Range Printer.exe and prp.exe)
 pause
 exit /b 0
 :fail

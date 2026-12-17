@@ -1,17 +1,15 @@
 """Tests for page ranges, layout and vector sheets. Run: python -m pytest"""
-import importlib.machinery
-import importlib.util
 import os
+import sys
 
 import pymupdf
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-HERE = os.path.dirname(os.path.abspath(__file__))
-_loader = importlib.machinery.SourceFileLoader(
-    "prp", os.path.join(HERE, "..", "pdf_range_printer.pyw"))
-prp = importlib.util.module_from_spec(importlib.util.spec_from_loader("prp", _loader))
-_loader.exec_module(prp)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import prp_core as prp  # noqa: E402
+import prp_qt  # noqa: E402
+
 prp.set_language("en")
 
 
@@ -197,5 +195,5 @@ def test_raster_print_pages(qapp, doc, tmp_path, copies, duplex, nup, expected):
     printer.setOutputFileName(out)
     printer.setResolution(72)
     job = dict(prp.DEFAULT_JOB, range="1-3", copies=copies, duplex=duplex, nup=nup)
-    assert prp.print_job(printer, doc, job)
+    assert prp_qt.print_job(printer, doc, job)
     assert len(pymupdf.open(out)) == expected

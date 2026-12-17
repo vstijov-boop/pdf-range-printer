@@ -45,12 +45,27 @@ jobs:
         run: pip install -r requirements.txt -c constraints-build.txt pyinstaller pytest
       - name: Printing smoke test (Microsoft Print to PDF, vector and 300 dpi)
         run: python tests/win_print_smoke.py
-      - name: Build
-        run: pyinstaller --noconfirm --windowed --name "PDF Range Printer" --collect-all pypdfium2 --collect-all pypdfium2_raw pdf_range_printer.pyw
-      - name: Package (with license and readme)
+      - name: Build (window and command line in one folder)
+        run: pyinstaller --noconfirm pdf_range_printer.spec
+      - name: Check the built programs
         run: |
-          Copy-Item LICENSE, README.md "dist/PDF Range Printer/"
+          $dir = "dist/PDF Range Printer"
+          python -c "import pymupdf; d=pymupdf.open(); [d.new_page().insert_text((72,72),'Smoke') for _ in range(4)]; d.save('t.pdf')"
+          & "$dir/prp.exe" --version; if ($LASTEXITCODE) { exit 1 }
+          & "$dir/prp.exe" t.pdf --info --json; if ($LASTEXITCODE) { exit 1 }
+          & "$dir/prp.exe" t.pdf --job "1-4:2up" --save "$pwd/out.pdf"; if ($LASTEXITCODE) { exit 1 }
+          & "$dir/prp.exe" t.pdf --job "1-4:2up" --print "Microsoft Print to PDF"; if ($LASTEXITCODE -ne 3) { exit 1 }
+          & "$dir/prp.exe" t.pdf --job "1-4:2up,vector" --print "Microsoft Print to PDF" --yes --output "$pwd/v.pdf"; if ($LASTEXITCODE) { exit 1 }
+          & "$dir/prp.exe" t.pdf --job "1-4:4up,300" --print "Microsoft Print to PDF" --yes --output "$pwd/r.pdf"; if ($LASTEXITCODE) { exit 1 }
+          python -c "import pymupdf; n=[len(pymupdf.open(f)) for f in ('out.pdf','v.pdf','r.pdf')]; print(n); assert n==[2,2,1]"
+          $p = Start-Process -FilePath "$dir/PDF Range Printer.exe" -ArgumentList "--selftest", "`"$pwd/t.pdf`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "window self-test failed: $($p.ExitCode)"; exit 1 }
+          "Package size: {0:N1} MB" -f ((Get-ChildItem $dir -Recurse | Measure-Object Length -Sum).Sum / 1MB)
+      - name: Package (with license, readme and command line guide)
+        run: |
+          Copy-Item LICENSE, README.md, docs/CLI.md "dist/PDF Range Printer/"
           Compress-Archive -Path "dist/PDF Range Printer" -DestinationPath "PDF-Range-Printer-windows.zip"
+          "Zip size: {0:N1} MB" -f ((Get-Item PDF-Range-Printer-windows.zip).Length / 1MB)
       - uses: actions/upload-artifact@v4
         with:
           name: PDF-Range-Printer-windows
