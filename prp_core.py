@@ -31,7 +31,7 @@ Job = dict  # a print job: see DEFAULT_JOB for the fields, plus "file" and "cid"
 Progress = Callable[[], bool]
 
 APP_NAME = "PDF Range Printer"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 # --------------------------------------------------------------------------
 # Languages. To add a language: add it to LANGS and a column to every entry.

@@ -1073,9 +1073,10 @@ class Window(QMainWindow):
     def read_profile(self, path):
         return core.read_profile_file(path, self.path)
 
-    def load_profile(self):
-        path, _ = QFileDialog.getOpenFileName(self, tr("load_profile"), self.settings.value("dir", ""),
-                                              tr("profile_filter"))
+    def load_profile(self, path=None):
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, tr("load_profile"), self.settings.value("dir", ""),
+                                                  tr("profile_filter"))
         if not path:
             return
         try:
@@ -1288,6 +1289,8 @@ def main():
         sys.exit(selftest(app, pdfs))
     if pdfs:
         app.win.open_pdfs(pdfs)
+    if "--profile" in sys.argv[:-1]:  # e.g. from the MCP server: show jobs for review
+        app.win.load_profile(sys.argv[sys.argv.index("--profile") + 1])
     sys.exit(app.exec())
 
 

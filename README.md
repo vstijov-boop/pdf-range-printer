@@ -61,6 +61,9 @@ whole list to the printer.
   "46-88:nup=2,gray,fit" --skip 1-45 --save out.pdf`, `--check` for the paper count
   and warnings, `--json` output, and printing only with `--yes`. See
   [docs/CLI.md](docs/CLI.md).
+- **MCP server for AI assistants.** `prp-mcp` connects Claude Desktop, Claude Code
+  or another MCP client: the assistant reads page sizes, builds and checks the jobs,
+  and prints only after you confirm the report. See [docs/MCP.md](docs/MCP.md).
 - **Shortcuts.** Ctrl+O add PDF, Ctrl+P print all, Ctrl+S save profile,
   Delete removes the selected job.
 - **Languages.** English and Bosnian / Croatian / Serbian. Other languages can
@@ -71,7 +74,7 @@ whole list to the printer.
 
 **Ready to run:** download `PDF-Range-Printer-windows.zip` from
 [Releases](../../releases), unpack it and start `PDF Range Printer.exe`
-(`prp.exe` in the same folder is the command line).
+(`prp.exe` in the same folder is the command line, `prp-mcp.exe` the MCP server).
 No Python needed. The `.sha256` file next to it holds the checksum
 (`Get-FileHash PDF-Range-Printer-windows.zip` in PowerShell shows it).
 
@@ -136,7 +139,8 @@ Mogućnosti: sličice strana, prikaz lista prije štampe, predlog zadataka po
 formatu strana, vektorska štampa (oštre linije crteža, mali red štampe),
 snimanje cijele liste u jedan PDF za provjeru, ponovno učitavanje nove
 revizije PDF-a, provjera štampača prije štampe i nastavak poslije greške, komandna linija
-(`prp`) za skripte i AI asistente, broj listova po formatu prije
+(`prp`) za skripte i AI asistente, MCP server (`prp-mcp`) za Claude Desktop i
+Claude Code, broj listova po formatu prije
 štampe, provjera da li je svaka strana u nekom zadatku (s mogućnošću da se veliki
 formati za ploter isključe iz štampe), provjera
 redoslijeda zadataka po stranama uz sortiranje, više PDF-ova u
@@ -147,7 +151,7 @@ imenu fajla.
 
 Code: `prp_core.py` (page ranges, job checks, layout, vector printing; no Qt),
 `prp_qt.py` (printing as images through Qt), `pdf_range_printer.pyw` (the window),
-`prp_cli.py` (the command line).
+`prp_cli.py` (the command line), `prp_mcp.py` (the MCP server, no extra packages).
 
 `python -m pytest` runs the tests (page ranges, profiles, layout, vector
 sheets, copies and two-sided printing). GitHub Actions runs them on Windows

@@ -10,8 +10,9 @@ cd /d "%~dp0"
 copy /y "%~dp0LICENSE" "%~dp0dist\PDF Range Printer\" >nul
 copy /y "%~dp0README.md" "%~dp0dist\PDF Range Printer\" >nul
 copy /y "%~dp0docs\CLI.md" "%~dp0dist\PDF Range Printer\" >nul
+copy /y "%~dp0docs\MCP.md" "%~dp0dist\PDF Range Printer\" >nul
 echo.
-echo Done: dist\PDF Range Printer\  (PDF Range Printer.exe and prp.exe)
+echo Done: dist\PDF Range Printer\  (PDF Range Printer.exe, prp.exe, prp-mcp.exe)
 pause
 exit /b 0
 :fail
