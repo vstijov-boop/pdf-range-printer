@@ -109,3 +109,93 @@ def test_every_string_translated():
     for key, values in prp.S.items():
         assert len(values) == len(prp.LANGS), key
         assert all(values), key
+
+
+# ---------- profiles and job checks ----------
+@pytest.mark.parametrize("bad", [
+    dict(nup=0), dict(nup=3), dict(copies="x"), dict(copies=0), dict(copies=100),
+    dict(paper="A0"), dict(color="red"), dict(duplex="yes"), dict(quality=150),
+    dict(orient=1), dict(range=5), dict(file=None), dict(copies=True),
+])
+def test_clean_job_rejects(bad):
+    with pytest.raises(ValueError):
+        prp.clean_job(dict(dict(range="1-2", file="a.pdf"), **bad), 1)
+
+
+def test_clean_job_accepts_and_cleans():
+    j = prp.clean_job(dict(range="1-4", file="a.pdf", nup="2", copies="3", quality="vector",
+                           unknown="x", cid=7), 1, pages=10)
+    assert j["nup"] == 2 and j["copies"] == 3 and j["quality"] == "vector" and j["cid"] == 7
+    assert "unknown" not in j
+    assert prp.clean_job(dict(range="1"), 1)["paper"] == "A4"            # defaults filled in
+    assert prp.clean_job(dict(range="1", nup=2, scale="actual"), 1)["scale"] == "fit"
+    with pytest.raises(ValueError):
+        prp.clean_job(dict(range="1-20"), 1, pages=10)                    # range checked
+
+
+@pytest.mark.parametrize("v,ok", [(1, 1), ("3", 3), (99, 99), (0, None), ("x", None), (2.5, None), (None, None)])
+def test_clean_sets(v, ok):
+    if ok is None:
+        with pytest.raises(ValueError):
+            prp.clean_sets(v)
+    else:
+        assert prp.clean_sets(v) == ok
+
+
+def test_fingerprint(doc):
+    fp = prp.fingerprint(doc)
+    assert fp == {"pages": 13, "formats": "A4P*8,A3L*3,A1L,A4L"}
+
+
+def test_coverage_map():
+    cov = prp.coverage_map([(0, "1-3"), (1, "3-4"), (2, "bad"), (3, "2,2")], 5)
+    assert cov == {1: [0], 2: [0, 3], 3: [0, 1], 4: [1]}
+
+
+def test_unordered_edges():
+    assert prp.unordered([]) == set()
+    assert prp.unordered([("a", 5), ("a", 5)]) == set()       # same start is not out of order
+    assert prp.unordered([("a", 20), ("a", 21)]) == set()     # "20-1" (reverse) then "21-30"
+
+
+# ---------- documents ----------
+def test_open_pdf_keeps_file_free(doc, tmp_path):
+    path = tmp_path / "rev.pdf"
+    pymupdf.open(doc.name).save(path)
+    d = prp.open_pdf(str(path))
+    assert len(d) == 13 and d.prp_bytes and d.prp_mtime
+    d2 = pymupdf.open()
+    d2.new_page()
+    d2.save(tmp_path / "new.pdf")
+    os.replace(tmp_path / "new.pdf", path)                    # a new revision saved over it
+    assert len(d) == 13                                        # the open copy is unchanged
+    assert prp.make_sheets(d, dict(prp.DEFAULT_JOB, range="1-2"))  # baked copy from memory
+    prp.close_pdf_doc(d)
+
+
+def test_make_sheets_cancel(doc):
+    calls = []
+    out = prp.make_sheets(doc, dict(prp.DEFAULT_JOB, range="1-8"), progress=lambda: calls.append(1) or len(calls) < 3)
+    assert out is None and len(calls) == 3
+
+
+# ---------- raster printing to PDF: copies and two-sided ----------
+@pytest.fixture(scope="module")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.mark.parametrize("copies,duplex,nup,expected", [
+    (1, "none", 1, 3), (2, "none", 1, 6), (2, "long", 1, 7), (2, "long", 2, 4), (3, "short", 4, 5),
+])
+def test_raster_print_pages(qapp, doc, tmp_path, copies, duplex, nup, expected):
+    from PySide6.QtPrintSupport import QPrinter
+    printer = QPrinter(QPrinter.HighResolution)
+    printer.setOutputFormat(QPrinter.PdfFormat)
+    out = str(tmp_path / "out.pdf")
+    printer.setOutputFileName(out)
+    printer.setResolution(72)
+    job = dict(prp.DEFAULT_JOB, range="1-3", copies=copies, duplex=duplex, nup=nup)
+    assert prp.print_job(printer, doc, job)
+    assert len(pymupdf.open(out)) == expected

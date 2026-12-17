@@ -4,40 +4,73 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  windows:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Qt libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libcups2
+      - name: Install
+        run: pip install -r requirements.txt pytest
+      - name: Tests
+        run: python -m pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+  build:
+    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install
-        run: pip install -r requirements.txt pytest pyinstaller
-      - name: Tests
-        run: python -m pytest -q
-        env:
-          QT_QPA_PLATFORM: offscreen
-      - name: Vector printing smoke test (Microsoft Print to PDF)
+      - name: Install (pinned versions)
+        run: pip install -r requirements.txt -c constraints-build.txt pyinstaller pytest
+      - name: Printing smoke test (Microsoft Print to PDF, vector and 300 dpi)
         run: python tests/win_print_smoke.py
-        env:
-          QT_QPA_PLATFORM: offscreen
       - name: Build
         run: pyinstaller --noconfirm --windowed --name "PDF Range Printer" --collect-all pypdfium2 --collect-all pypdfium2_raw pdf_range_printer.pyw
-      - name: Package
-        run: Compress-Archive -Path "dist/PDF Range Printer" -DestinationPath "PDF-Range-Printer-windows.zip"
+      - name: Package (with license and readme)
+        run: |
+          Copy-Item LICENSE, README.md "dist/PDF Range Printer/"
+          Compress-Archive -Path "dist/PDF Range Printer" -DestinationPath "PDF-Range-Printer-windows.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: PDF-Range-Printer-windows
           path: PDF-Range-Printer-windows.zip
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: PDF-Range-Printer-windows.zip
+          name: PDF-Range-Printer-windows
+      - name: Checksum
+        run: sha256sum PDF-Range-Printer-windows.zip > PDF-Range-Printer-windows.zip.sha256
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            PDF-Range-Printer-windows.zip
+            PDF-Range-Printer-windows.zip.sha256
           generate_release_notes: true

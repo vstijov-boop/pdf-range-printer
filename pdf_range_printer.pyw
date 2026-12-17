@@ -9,6 +9,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 
 import pymupdf
 
@@ -23,8 +24,9 @@ except ImportError:
     VECTOR_OK = False
 from PySide6.QtCore import (QLocale, QMarginsF, QRect, QRectF, QSettings, QSize,
                             QStandardPaths, Qt, QTimer)
-from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QPageLayout, QPageSize,
-                           QPainter, QPen, QPixmap)
+from PySide6.QtCore import QEvent
+from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QKeySequence, QPageLayout, QPageSize,
+                           QPainter, QPen, QPixmap, QShortcut)
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
@@ -35,7 +37,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget)
 
 APP_NAME = "PDF Range Printer"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # --------------------------------------------------------------------------
 # Languages. To add a language: add it to LANGS and a column to every entry.
@@ -148,12 +150,9 @@ S = {
     "print": ("Štampa", "Print"),
     "confirm_print": ("Zadataka: {j}\nKompleta: {s}\nŠtampač: {p}\n\nPapir:\n{paper}\n\nPoslati na štampu?",
                       "Jobs: {j}\nSets: {s}\nPrinter: {p}\n\nPaper:\n{paper}\n\nSend to the printer?"),
-    "uncovered": ("Ove strane nisu ni u jednom zadatku:\n\n{list}\n\nIpak štampati?",
-                  "These pages are not in any job:\n\n{list}\n\nPrint anyway?"),
     "sending": ("Šaljem list {i} od {n}", "Sending sheet {i} of {n}"),
     "cancel": ("Prekini", "Cancel"),
     "canceled": ("Štampa je prekinuta kod zadatka {n}.", "Printing was cancelled at job {n}."),
-    "job_error": ("Zadatak {n} ({r}): {e}", "Job {n} ({r}): {e}"),
     "done": ("Svi zadaci su predati u red štampača.", "All jobs were sent to the printer queue."),
     "finished": ("Gotovo", "Done"),
     "yes": ("Da", "Yes"),
@@ -195,6 +194,45 @@ S = {
     "replace_jobs": ("Zamijeni postojeće zadatke ovog fajla", "Replace existing jobs of this file"),
     "create": ("Napravi zadatke", "Create jobs"),
     "pdf_filter": ("PDF (*.pdf)", "PDF (*.pdf)"),
+    "bad_value": ("Zadatak {n}: polje „{k}“ ima nedozvoljenu vrijednost {v}. Dozvoljeno: {ok}.",
+                  "Job {n}: field \"{k}\" has an invalid value {v}. Allowed: {ok}."),
+    "bad_field": ("Zadatak {n}: nedostaje ili je neispravno polje „{k}“.",
+                  "Job {n}: field \"{k}\" is missing or invalid."),
+    "bad_sets": ("Broj kompleta mora biti cijeli broj od 1 do 99, a ne {v}.",
+                 "The number of sets must be a whole number from 1 to 99, not {v}."),
+    "bad_range": ("Zadatak {n} ({f}): {e}", "Job {n} ({f}): {e}"),
+    "load_mode": ("Lista već ima {n} zadataka. Šta da uradim sa zadacima iz profila?",
+                  "The list already has {n} jobs. What should be done with the jobs from the profile?"),
+    "replace": ("Zamijeni listu", "Replace the list"),
+    "append": ("Dodaj na kraj", "Add to the end"),
+    "fp_changed": ("{f} nije isti kao fajl za koji je lista zapamćena:\n{d}\n\nIpak vratiti zapamćenu listu ({n} zad.)?",
+                   "{f} is not the same as the file the jobs were remembered for:\n{d}\n\nRestore the remembered jobs ({n}) anyway?"),
+    "fp_pages": ("broj strana: bilo {a}, sada {b}", "pages: was {a}, now {b}"),
+    "fp_formats": ("formati strana su drugačiji", "page sizes are different"),
+    "reload": ("Učitaj ponovo", "Reload"),
+    "reload_tip": ("Učitaj novu verziju izabranog PDF-a s diska", "Load the new version of the selected PDF from disk"),
+    "changed_disk": ("{f} je izmijenjen na disku.\nUčitati novu verziju?",
+                     "{f} has changed on disk.\nLoad the new version?"),
+    "reload_bad": ("Ovi zadaci ne odgovaraju novoj verziji (ima {n} strana) i uklonjeni su:\n{list}",
+                   "These jobs do not fit the new version ({n} pages) and were removed:\n{list}"),
+    "reload_formats": ("Formati strana u novoj verziji su drugačiji. Provjeri zadatke.",
+                       "Page sizes in the new version are different. Check the jobs."),
+    "reloaded": ("{f}: učitana nova verzija", "{f}: new version loaded"),
+    "check_title": ("Prije štampe provjeri:", "Check before printing:"),
+    "chk_paper": ("štampač ne nudi papir {p} (zadaci {list})", "the printer does not offer {p} paper (jobs {list})"),
+    "chk_duplex": ("štampač ne prijavljuje obostranu štampu (zadaci {list})",
+                   "the printer does not report two-sided printing (jobs {list})"),
+    "chk_color": ("štampač ne prijavljuje štampu u boji (zadaci {list})",
+                  "the printer does not report color printing (jobs {list})"),
+    "chk_missing": ("strane bez zadatka — {list}", "pages not in any job — {list}"),
+    "chk_dup": ("strane u više zadataka — {list}", "pages in several jobs — {list}"),
+    "job_failed": ("Zadatak {n} ({r}) nije poslat:\n{e}\n\nPoslato je {done} od {total} zadataka.",
+                   "Job {n} ({r}) was not sent:\n{e}\n\n{done} of {total} jobs were sent."),
+    "retry": ("Pokušaj ponovo", "Try again"),
+    "skip_job": ("Preskoči i nastavi", "Skip and continue"),
+    "stop": ("Prekini štampu", "Stop printing"),
+    "exporting": ("Pravim list {i} od {n}", "Building sheet {i} of {n}"),
+    "keys_tip": ("Prečica: {k}", "Shortcut: {k}"),
 }
 
 
@@ -227,6 +265,11 @@ JOB_COLORS = ["#2563eb", "#16a34a", "#d97706", "#9333ea", "#0891b2",
 DUP_COLOR = "#dc2626"
 ISO = [("A0", 841, 1189), ("A1", 594, 841), ("A2", 420, 594),
        ("A3", 297, 420), ("A4", 210, 297), ("A5", 148, 210)]
+
+
+def job_color(job):
+    """Each job keeps its color when the list is sorted or reordered."""
+    return JOB_COLORS[job.get("cid", 0) % len(JOB_COLORS)]
 
 
 def label(key):
@@ -329,24 +372,46 @@ def job_sheets(doc, job):
 
 PAPER_PT = {"A4": (595.276, 841.89), "A3": (841.89, 1190.551)}
 MARGIN_PT = 5 * 72 / 25.4
-_BAKED = {}
+def open_pdf(path):
+    """Opens a PDF from memory, so the file on disk stays free (a new revision can be
+    saved over it while the program is open). Raises ValueError for unusable files."""
+    with open(path, "rb") as f:
+        data = f.read()
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    if doc.needs_pass:
+        raise ValueError(tr("err_pass"))
+    if not len(doc):
+        raise ValueError(tr("err_nopages"))
+    doc.prp_bytes, doc.prp_mtime = data, os.path.getmtime(path)
+    return doc
+
+
+def close_pdf_doc(doc):
+    copy = getattr(doc, "prp_baked", None)
+    if copy is not None:
+        copy.close()
+    doc.close()
 
 
 def baked(doc):
-    """Copy of the document with annotations turned into page content (they are printed)."""
-    if doc.name not in _BAKED:
-        copy = pymupdf.open(doc.name)
+    """Copy of the document with annotations turned into page content (they are printed).
+    Made only when a job is printed as vector or exported, then kept with the document."""
+    copy = getattr(doc, "prp_baked", None)
+    if copy is None:
+        data = getattr(doc, "prp_bytes", None)
+        copy = pymupdf.open(stream=data, filetype="pdf") if data else pymupdf.open(doc.name)
         copy.bake()
         for page in copy:  # show_pdf_page ignores /Rotate: turn the content itself
             if page.rotation:
                 page.remove_rotation()
-        _BAKED[doc.name] = copy
-    return _BAKED[doc.name]
+        doc.prp_baked = copy
+    return copy
 
 
-def make_sheets(doc, job, pages=None):
+def make_sheets(doc, job, pages=None, progress=None):
     """Vector sheets of one job: a new PDF with one page per sheet of paper,
-    the source pages placed on it as on the printout (same layout as paint_sheet)."""
+    the source pages placed on it as on the printout (same layout as paint_sheet).
+    progress() is called before each sheet; if it returns False, None is returned."""
     pages = pages or parse_range(job["range"], len(doc))
     src = baked(doc)
     w, h = PAPER_PT[job["paper"]]
@@ -359,6 +424,9 @@ def make_sheets(doc, job, pages=None):
     ch = (h - 2 * m - gap * (rows - 1)) / rows
     out = pymupdf.open()
     for i in range(0, len(pages), nup):
+        if progress is not None and not progress():
+            out.close()
+            return None
         sheet = out.new_page(width=w, height=h)
         for k, p in enumerate(pages[i:i + nup]):
             r = src[p - 1].rect
@@ -386,11 +454,97 @@ def unordered(firsts):
     return bad
 
 
-def print_job_vector(printer_name, doc, job, docname, progress=lambda: True, output=None):
-    """Windows only: the job's vector sheets are drawn by PDFium into the printer DC."""
-    sheets_pdf = make_sheets(doc, job)
-    landscape = sheets_pdf[0].rect.width > sheets_pdf[0].rect.height
-    pdf = pdfium.PdfDocument(sheets_pdf.tobytes())
+ALLOWED = {"orient": [d for _, d in ORIENT], "color": [d for _, d in COLOR],
+           "nup": [d for _, d in NUP], "paper": [d for _, d in PAPER],
+           "duplex": [d for _, d in DUPLEX], "scale": [d for _, d in SCALE],
+           "quality": [d for _, d in QUALITY]}
+
+
+def _int(v, lo, hi):
+    """Whole number in [lo, hi] (also from a string such as "2"), else None."""
+    if isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if f == int(f) and lo <= f <= hi else None
+
+
+def clean_job(j, n=None, pages=None):
+    """Checks one job from a profile or memory. Returns a clean copy with only the
+    known fields; raises ValueError with a readable message. n = job number for messages,
+    pages = page count of its PDF (to check the range)."""
+    if not isinstance(j, dict):
+        raise ValueError(tr("bad_field", n=n, k="job"))
+    out = dict(DEFAULT_JOB)
+    for k in ("range", "file"):
+        if k in j and not isinstance(j[k], str):
+            raise ValueError(tr("bad_field", n=n, k=k))
+    out["range"] = j.get("range", "")
+    if "file" in j:
+        out["file"] = j["file"]
+    for k, allowed in ALLOWED.items():
+        if k not in j:
+            continue
+        v = j[k]
+        if k in ("nup", "quality") and v != "vector":
+            v = _int(v, 1, 600)
+        if v not in allowed:
+            raise ValueError(tr("bad_value", n=n, k=k, v=json.dumps(j[k], ensure_ascii=False),
+                                ok=", ".join(map(str, allowed))))
+        out[k] = v
+    if "copies" in j:
+        out["copies"] = _int(j["copies"], 1, 99)
+        if out["copies"] is None:
+            raise ValueError(tr("bad_value", n=n, k="copies", v=json.dumps(j["copies"]), ok="1-99"))
+    if "cid" in j and _int(j["cid"], 0, 10 ** 6) is not None:
+        out["cid"] = _int(j["cid"], 0, 10 ** 6)
+    if out["scale"] == "actual" and out["nup"] != 1:
+        out["scale"] = "fit"
+    if pages is not None:
+        try:
+            parse_range(out["range"], pages)
+        except ValueError as e:
+            raise ValueError(tr("bad_range", n=n, f=os.path.basename(out.get("file", "")), e=e))
+    return out
+
+
+def clean_sets(v):
+    sets = _int(v, 1, 99)
+    if sets is None:
+        raise ValueError(tr("bad_sets", v=json.dumps(v, ensure_ascii=False)))
+    return sets
+
+
+def fingerprint(doc):
+    """Page count and page sizes in short form, e.g. {'pages': 13, 'formats': 'A4P*8,A3L*3,A1L'}."""
+    runs = []
+    for page in doc:
+        name, orient = page_format(page)
+        key = name + ("L" if orient == "landscape" else "P")
+        if runs and runs[-1][0] == key:
+            runs[-1][1] += 1
+        else:
+            runs.append([key, 1])
+    return dict(pages=len(doc), formats=",".join(k if c == 1 else f"{k}*{c}" for k, c in runs))
+
+
+def coverage_map(jobs, n):
+    """jobs = [(index, range)] of one file -> {page: [job indexes]}"""
+    cov = {}
+    for idx, rng in jobs:
+        try:
+            pages = parse_range(rng, n)
+        except ValueError:
+            continue
+        for p in dict.fromkeys(pages):
+            cov.setdefault(p, []).append(idx)
+    return cov
+
+
+def _devmode(printer_name, job, landscape):
+    """Printer settings for one job: paper, orientation, color, duplex."""
     handle = win32print.OpenPrinter(printer_name)
     try:
         dm = win32print.GetPrinter(handle, 2)["pDevMode"] or win32print.GetPrinter(handle, 8)["pDevMode"]
@@ -404,15 +558,29 @@ def print_job_vector(printer_name, doc, job, docname, progress=lambda: True, out
                       | win32con.DM_DUPLEX | win32con.DM_COPIES)
         win32print.DocumentProperties(0, handle, printer_name, dm, dm,
                                       win32con.DM_IN_BUFFER | win32con.DM_OUT_BUFFER)
+        return dm
     finally:
         win32print.ClosePrinter(handle)
-    hdc = win32gui.CreateDC("WINSPOOL", printer_name, dm)
-    if not hdc:
-        raise RuntimeError(tr("err_rejected"))
-    flags = pdfium_c.FPDF_PRINTING | pdfium_c.FPDF_ANNOT
-    if job["color"] == "gray":
-        flags |= pdfium_c.FPDF_GRAYSCALE
+
+
+def print_job_vector(printer_name, doc, job, docname, progress=lambda: True, output=None):
+    """Windows only: the job's vector sheets are drawn by PDFium into the printer DC.
+    The sheets go through a temporary file, so they are not kept twice in memory."""
+    sheets_pdf = make_sheets(doc, job)
+    landscape = sheets_pdf[0].rect.width > sheets_pdf[0].rect.height
+    fd, tmp = tempfile.mkstemp(suffix=".pdf")
+    os.close(fd)
+    pdf = hdc = None
     try:
+        sheets_pdf.save(tmp)
+        sheets_pdf.close()
+        pdf = pdfium.PdfDocument(tmp)
+        hdc = win32gui.CreateDC("WINSPOOL", printer_name, _devmode(printer_name, job, landscape))
+        if not hdc:
+            raise RuntimeError(tr("err_rejected"))
+        flags = pdfium_c.FPDF_PRINTING | pdfium_c.FPDF_ANNOT
+        if job["color"] == "gray":
+            flags |= pdfium_c.FPDF_GRAYSCALE
         win32print.StartDoc(hdc, (docname, output, None, 0))
         n = len(pdf)
         try:
@@ -439,8 +607,16 @@ def print_job_vector(printer_name, doc, job, docname, progress=lambda: True, out
             raise
         win32print.EndDoc(hdc)
     finally:
-        win32gui.DeleteDC(hdc)
-        pdf.close()
+        if not sheets_pdf.is_closed:
+            sheets_pdf.close()
+        if hdc:
+            win32gui.DeleteDC(hdc)
+        if pdf is not None:
+            pdf.close()
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
     return True
 
 
@@ -554,7 +730,7 @@ class ThumbDelegate(QStyledItemDelegate):
             if idx.row() + 1 in self.win.excluded.get(self.win.path, ()):
                 self.badge(p, opt, "✕", QColor("#6b7280"))
             return
-        color = QColor(JOB_COLORS[jobs[0] % len(JOB_COLORS)] if len(jobs) == 1 else DUP_COLOR)
+        color = QColor(job_color(self.win.jobs[jobs[0]]) if len(jobs) == 1 else DUP_COLOR)
         r = opt.rect.adjusted(2, 2, -2, -2)
         p.fillRect(QRect(r.x(), r.y() + 4, 5, r.height() - 8), color)
         self.badge(p, opt, ",".join(str(j + 1) for j in jobs), color)
@@ -745,6 +921,9 @@ class Window(QMainWindow):
         self.docs, self.files, self.thumb_cache = {}, [], {}
         self.path, self.jobs, self.sheet, self.cov = "", [], 0, {}
         self.excluded = {}   # path -> set of pages not printed here (e.g. plotter sheets)
+        self.fps = {}        # path -> fingerprint (page count and sizes)
+        self.mem_owned = set()  # files whose remembered list this window may change or delete
+        self.checking = False
         self.memory_file = os.path.join(
             QStandardPaths.writableLocation(QStandardPaths.AppDataLocation), "remembered_jobs.json")
         try:
@@ -763,13 +942,20 @@ class Window(QMainWindow):
     def build_ui(self):
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.addWidget(button(tr("add_pdf"), self.ask_open, True))
+        b = button(tr("add_pdf"), self.ask_open, True)
+        b.setToolTip(tr("keys_tip", k=QKeySequence(QKeySequence.Open).toString(QKeySequence.NativeText)))
+        lv.addWidget(b)
         lv.addWidget(heading(tr("documents")))
         self.doc_list = QListWidget(objectName="docs")
         self.doc_list.setMaximumHeight(110)
         self.doc_list.currentRowChanged.connect(self.doc_selected)
         lv.addWidget(self.doc_list)
-        lv.addWidget(button(tr("close_pdf"), self.close_pdf))
+        h = QHBoxLayout()
+        reload_btn = button(tr("reload"), lambda: self.reload_pdf(self.path))
+        reload_btn.setToolTip(tr("reload_tip"))
+        h.addWidget(reload_btn)
+        h.addWidget(button(tr("close_pdf"), self.close_pdf))
+        lv.addLayout(h)
         hint = QLabel(tr("select_hint"))
         hint.setObjectName("muted")
         lv.addWidget(hint)
@@ -886,6 +1072,10 @@ class Window(QMainWindow):
                 b = button(label(key), slot)
                 if key == "sort":
                     b.setToolTip(tr("sort_tip"))
+                elif key == "save_profile":
+                    b.setToolTip(tr("keys_tip", k=QKeySequence(QKeySequence.Save).toString(QKeySequence.NativeText)))
+                elif key == "remove":
+                    b.setToolTip(tr("keys_tip", k="Delete"))
                 h.addWidget(b)
             rv.addLayout(h)
         sets_row = QHBoxLayout()
@@ -897,7 +1087,9 @@ class Window(QMainWindow):
         export = button(tr("export_pdf"), self.export_pdf)
         export.setToolTip(tr("export_tip"))
         rv.addWidget(export)
-        rv.addWidget(button(tr("print_all"), self.print_all, True))
+        b = button(tr("print_all"), self.print_all, True)
+        b.setToolTip(tr("keys_tip", k=QKeySequence(QKeySequence.Print).toString(QKeySequence.NativeText)))
+        rv.addWidget(b)
 
         split = QSplitter()
         for w in (left, mid, right):
@@ -905,6 +1097,11 @@ class Window(QMainWindow):
         split.setSizes([380, 580, 520])
         split.setStretchFactor(1, 1)
         self.setCentralWidget(split)
+
+        for keys, slot in ((QKeySequence.Open, self.ask_open), (QKeySequence.Print, self.print_all),
+                           (QKeySequence.Save, self.save_profile)):
+            QShortcut(keys, self, slot)
+        QShortcut(QKeySequence.Delete, self.table, self.remove_job, context=Qt.WidgetShortcut)
 
         self.thumb_timer = QTimer(self)
         self.thumb_timer.timeout.connect(self.render_thumbs)
@@ -914,12 +1111,14 @@ class Window(QMainWindow):
     # ---------- language ----------
     def export_state(self):
         return dict(docs=self.docs, files=self.files, thumb_cache=self.thumb_cache,
-                    path=self.path, jobs=self.jobs, sets=self.sets.value(), excluded=self.excluded,
+                    path=self.path, jobs=self.jobs, sets=self.sets.value(), excluded=self.excluded, fps=self.fps,
+                    mem_owned=self.mem_owned,
                     form=self.form_job(), geometry=self.saveGeometry())
 
     def import_state(self, st):
         self.docs, self.files, self.thumb_cache = st["docs"], st["files"], st["thumb_cache"]
-        self.jobs, self.excluded = st["jobs"], st["excluded"]
+        self.jobs, self.excluded, self.fps = st["jobs"], st["excluded"], st["fps"]
+        self.mem_owned = st["mem_owned"]
         self.sets.setValue(st["sets"])
         self.restoreGeometry(st["geometry"])
         self.fill_doc_list()
@@ -955,17 +1154,14 @@ class Window(QMainWindow):
                 last = path
                 continue
             try:
-                doc = pymupdf.open(path)
-                if doc.needs_pass:
-                    raise ValueError(tr("err_pass"))
-                if not len(doc):
-                    raise ValueError(tr("err_nopages"))
+                doc = open_pdf(path)
             except Exception as e:
                 QMessageBox.warning(self, tr("error"), tr("err_open", f=path, e=e))
                 continue
             self.docs[path] = doc
             self.files.append(path)
             self.thumb_cache[path] = [None] * len(doc)
+            self.fps[path] = fingerprint(doc)
             self.settings.setValue("dir", os.path.dirname(path))
             self.restore_memory(path)
             last = path
@@ -1020,10 +1216,8 @@ class Window(QMainWindow):
         self.jobs = [j for j in self.jobs if j["file"] != path]
         i = self.files.index(path)
         self.files.remove(path)
-        old = _BAKED.pop(path, None)
-        if old:
-            old.close()
-        self.docs.pop(path).close()
+        close_pdf_doc(self.docs.pop(path))
+        self.fps.pop(path, None)
         self.thumb_cache.pop(path)
         self.excluded.pop(path, None)
         self.path = ""
@@ -1073,37 +1267,111 @@ class Window(QMainWindow):
         self.open_pdfs([u.toLocalFile() for u in e.mimeData().urls()
                         if u.toLocalFile().lower().endswith(".pdf")])
 
+    # ---------- new revision on disk ----------
+    def reload_pdf(self, path):
+        if path not in self.docs:
+            return
+        try:
+            new = open_pdf(path)
+        except Exception as e:
+            QMessageBox.warning(self, tr("error"), tr("err_open", f=path, e=e))
+            return
+        old_fp, new_fp, n = self.fps.get(path), fingerprint(new), len(new)
+        close_pdf_doc(self.docs[path])
+        self.docs[path], self.fps[path] = new, new_fp
+        self.thumb_cache[path] = [None] * n
+        removed, keep = [], []
+        for i, j in enumerate(self.jobs):
+            if j["file"] == path:
+                try:
+                    parse_range(j["range"], n)
+                except ValueError:
+                    removed.append(f"{i + 1}: {j['range']}")
+                    continue
+            keep.append(j)
+        self.jobs = keep
+        if path in self.excluded:
+            self.excluded[path] = {p for p in self.excluded[path] if p <= n}
+        self.fill_doc_list()
+        if self.path == path:
+            self.set_current(path)
+        self.refresh_table()
+        self.statusBar().showMessage(tr("reloaded", f=os.path.basename(path)), 8000)
+        if removed:
+            QMessageBox.warning(self, tr("reload"), tr("reload_bad", n=n, list="\n".join(removed)))
+        elif old_fp and old_fp["formats"] != new_fp["formats"]:
+            QMessageBox.information(self, tr("reload"), tr("reload_formats"))
+
+    def check_disk(self):
+        """Offers to reload PDFs that were changed on disk (asks once per change)."""
+        if self.checking:
+            return
+        self.checking = True
+        try:
+            for path in list(self.files):
+                doc = self.docs.get(path)
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if doc is None or mtime == getattr(doc, "prp_mtime", mtime):
+                    continue
+                doc.prp_mtime = mtime
+                if ask(self, tr("reload"), tr("changed_disk", f=os.path.basename(path))):
+                    self.reload_pdf(path)
+        finally:
+            self.checking = False
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and self.isActiveWindow():
+            QTimer.singleShot(0, self.check_disk)
+
     # ---------- remembered jobs per file name ----------
     def restore_memory(self, path):
-        saved = self.memory.get(os.path.basename(path).lower())
+        name = os.path.basename(path)
+        saved = self.memory.get(name.lower())
         if not saved or any(j["file"] == path for j in self.jobs):
             return
         if isinstance(saved, list):  # older format: jobs only
             saved = dict(jobs=saved)
-        n, restored = len(self.docs[path]), []
-        try:
-            self.excluded[path] = set(parse_range(saved.get("excluded", ""), n))
-        except ValueError:
-            pass
-        for j in saved.get("jobs", []):
+        if not isinstance(saved, dict):
+            return
+        n, jobs = len(self.docs[path]), []
+        for k, j in enumerate(saved.get("jobs") or [], 1):
             try:
-                parse_range(j.get("range", ""), n)
-                restored.append(dict(DEFAULT_JOB, **j, file=path))
+                jobs.append(dict(clean_job(j, k, n), file=path))
             except ValueError:
                 pass
-        if restored:
-            self.jobs += restored
-            self.statusBar().showMessage(
-                tr("restored", f=os.path.basename(path), n=len(restored)), 8000)
+        try:
+            excl = set(parse_range(saved["excluded"], n)) if saved.get("excluded") else set()
+        except (ValueError, TypeError):
+            excl = set()
+        if not jobs and not excl:
+            return
+        old, now = saved.get("fp"), self.fps[path]
+        if isinstance(old, dict) and old != now:  # same name, but not the same document
+            diff = (tr("fp_pages", a=old.get("pages"), b=n) if old.get("pages") != n
+                    else tr("fp_formats"))
+            if not ask(self, tr("app_title"), tr("fp_changed", f=name, d=diff, n=len(jobs))):
+                return
+        self.jobs += jobs
+        if excl:
+            self.excluded[path] = excl
+        if jobs:
+            self.statusBar().showMessage(tr("restored", f=name, n=len(jobs)), 8000)
 
     def save_memory(self):
         for path in self.files:
             key = os.path.basename(path).lower()
             jobs = [{k: v for k, v in j.items() if k != "file"} for j in self.jobs if j["file"] == path]
             excl = format_range(sorted(self.excluded.get(path, ())))
-            self.memory.pop(key, None)
             if jobs or excl:
-                self.memory[key] = dict(jobs=jobs, excluded=excl)
+                self.mem_owned.add(path)
+                self.memory.pop(key, None)  # move to the end: newest last
+                self.memory[key] = dict(jobs=jobs, excluded=excl, fp=self.fps.get(path))
+            elif path in self.mem_owned:  # the user removed all jobs of this file
+                self.memory.pop(key, None)
         while len(self.memory) > 300:
             self.memory.pop(next(iter(self.memory)))
         try:
@@ -1201,18 +1469,8 @@ class Window(QMainWindow):
 
     # ---------- coverage ----------
     def coverage(self, path):
-        cov = {}
-        n = len(self.docs[path])
-        for idx, j in enumerate(self.jobs):
-            if j["file"] != path:
-                continue
-            try:
-                pages = parse_range(j["range"], n)
-            except ValueError:
-                continue
-            for p in dict.fromkeys(pages):
-                cov.setdefault(p, []).append(idx)
-        return cov
+        return coverage_map([(i, j["range"]) for i, j in enumerate(self.jobs) if j["file"] == path],
+                            len(self.docs[path]))
 
     def missing_pages(self, path):
         cov, excl = self.coverage(path), self.excluded.get(path, set())
@@ -1257,6 +1515,11 @@ class Window(QMainWindow):
         return job
 
     def refresh_table(self, select=-1):
+        used = {j["cid"] for j in self.jobs if "cid" in j}
+        nxt = max(used, default=-1) + 1
+        for j in self.jobs:  # new jobs get the next free color
+            if "cid" not in j or j["cid"] is None:
+                j["cid"], nxt = nxt, nxt + 1
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.jobs))
         names = {d: label(k) for items in (COLOR, ORIENT) for k, d in items}
@@ -1274,7 +1537,7 @@ class Window(QMainWindow):
                     if c == 1:
                         item.setText("⚠ " + v)
                 if c == 0:
-                    item.setIcon(swatch(JOB_COLORS[r % len(JOB_COLORS)]))
+                    item.setIcon(swatch(job_color(j)))
                 self.table.setItem(r, c, item)
         self.table.clearSelection()
         if 0 <= select < len(self.jobs):
@@ -1343,13 +1606,13 @@ class Window(QMainWindow):
     def update_job(self):
         r, job = self.current_row(), self.valid_job()
         if r >= 0 and job:
-            self.jobs[r] = job
+            self.jobs[r] = dict(job, cid=self.jobs[r].get("cid"))
             self.refresh_table(r)
 
     def duplicate_job(self):
         r = self.current_row()
         if r >= 0:
-            self.jobs.insert(r + 1, dict(self.jobs[r]))
+            self.jobs.insert(r + 1, {k: v for k, v in self.jobs[r].items() if k != "cid"})
             self.refresh_table(r + 1)
 
     def remove_job(self):
@@ -1406,7 +1669,8 @@ class Window(QMainWindow):
 
     # ---------- profiles ----------
     def save_profile(self):
-        start = os.path.splitext(self.files[0])[0] + "_profil.json" if self.files else "profil.json"
+        base = self.path or (self.files[0] if self.files else "")
+        start = os.path.splitext(base)[0] + "_profil.json" if base else "profil.json"
         path, _ = QFileDialog.getSaveFileName(self, tr("save_profile"), start, tr("profile_filter"))
         if not path:
             return
@@ -1418,25 +1682,26 @@ class Window(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, tr("error"), str(e))
 
-    def load_profile(self):
-        path, _ = QFileDialog.getOpenFileName(self, tr("load_profile"), self.settings.value("dir", ""),
-                                              tr("profile_filter"))
-        if not path:
-            return
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):  # version 1: jobs for the current PDF
-                if not self.path:
-                    raise ValueError(tr("open_first"))
-                data = dict(sets=1, jobs=[dict(j, file=self.path) for j in data])
-            jobs = data["jobs"]
-            if not all(isinstance(j, dict) and "range" in j and "file" in j for j in jobs):
-                raise ValueError
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            QMessageBox.warning(self, tr("error"), str(e) or tr("profile_bad"))
-            return
-        here, missing, out = os.path.dirname(path), [], []
+    def read_profile(self, path):
+        """Reads and checks a whole profile before anything is changed.
+        Returns (jobs, excluded, sets, missing files)."""
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):  # version 1: jobs for the current PDF
+            if not self.path:
+                raise ValueError(tr("open_first"))
+            data = dict(sets=1, jobs=[dict(j, file=self.path) if isinstance(j, dict) else j for j in data])
+        if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+            raise ValueError(tr("profile_bad"))
+        sets = clean_sets(data.get("sets", 1))
+        jobs = [clean_job(j, k) for k, j in enumerate(data["jobs"], 1)]
+        for k, j in enumerate(jobs, 1):
+            if not j.get("file"):
+                raise ValueError(tr("bad_field", n=k, k="file"))
+        excluded = data.get("excluded") or {}
+        if not isinstance(excluded, dict) or not all(isinstance(v, str) for v in excluded.values()):
+            raise ValueError(tr("bad_field", n="-", k="excluded"))
+        here = os.path.dirname(path)
 
         def locate(f):
             if os.path.exists(f):
@@ -1444,29 +1709,94 @@ class Window(QMainWindow):
             alt = os.path.join(here, os.path.basename(f))  # project moved: look next to the profile
             return os.path.abspath(alt) if os.path.exists(alt) else None
 
-        for j in jobs:
-            f = locate(j["file"])
-            if f is None:
+        missing = sorted({j["file"] for j in jobs if locate(j["file"]) is None})
+        jobs = [dict(j, file=locate(j["file"])) for j in jobs if locate(j["file"])]
+        excluded = {locate(f): rng for f, rng in excluded.items() if locate(f)}
+        return jobs, excluded, sets, missing
+
+    def load_profile(self):
+        path, _ = QFileDialog.getOpenFileName(self, tr("load_profile"), self.settings.value("dir", ""),
+                                              tr("profile_filter"))
+        if not path:
+            return
+        try:
+            jobs, excluded, sets, missing = self.read_profile(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, tr("profile"), str(e) or tr("profile_bad"))
+            return
+        append = False
+        if self.jobs:
+            box = QMessageBox(QMessageBox.Question, tr("profile"), tr("load_mode", n=len(self.jobs)), parent=self)
+            rep_btn = box.addButton(tr("replace"), QMessageBox.AcceptRole)
+            add_btn = box.addButton(tr("append"), QMessageBox.AcceptRole)
+            box.addButton(tr("cancel"), QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() not in (rep_btn, add_btn):
+                return
+            append = box.clickedButton() is add_btn
+        self.open_pdfs(sorted({j["file"] for j in jobs} - set(self.docs)))
+        errors = []
+        for k, j in enumerate(jobs, 1):  # ranges can be checked only with the PDFs open
+            if j["file"] not in self.docs:
                 missing.append(j["file"])
                 continue
-            out.append({**DEFAULT_JOB, **j, "file": os.path.abspath(f)})
-        self.open_pdfs(sorted({j["file"] for j in out} - set(self.docs)))
-        self.jobs = [j for j in out if j["file"] in self.docs]
-        self.excluded = {}
-        for f, rng in data.get("excluded", {}).items():
-            f = locate(f)
+            try:
+                clean_job(j, k, len(self.docs[j["file"]]))
+            except ValueError as e:
+                errors.append(str(e))
+        if errors:
+            QMessageBox.warning(self, tr("profile"), "\n".join(errors[:10]))
+            return
+        jobs = [{k: v for k, v in j.items() if k != "cid"} if append else j
+                for j in jobs if j["file"] in self.docs]
+        if append:
+            self.jobs += jobs
+        else:
+            self.jobs = jobs
+            self.excluded = {}
+            self.sets.setValue(sets)
+        for f, rng in excluded.items():
             if f in self.docs:
                 try:
-                    self.excluded[f] = set(parse_range(rng, len(self.docs[f])))
+                    self.excluded.setdefault(f, set()).update(parse_range(rng, len(self.docs[f])))
                 except ValueError:
                     pass
-        self.sets.setValue(int(data.get("sets", 1)))
         self.refresh_table()
         if missing:
             QMessageBox.warning(self, tr("profile"),
                                 tr("profile_missing", list="\n".join(sorted(set(missing)))))
 
     # ---------- printing ----------
+    def print_checks(self, name):
+        """Warnings shown in the print confirmation: printer abilities, pages left out or doubled."""
+        out = []
+        info = QPrinterInfo.printerInfo(name)
+        sizes = {ps.id() for ps in info.supportedPageSizes()}
+        for paper, sid in (("A4", QPageSize.A4), ("A3", QPageSize.A3)):
+            idx = [str(i + 1) for i, j in enumerate(self.jobs) if j["paper"] == paper]
+            if idx and sizes and sid not in sizes:
+                out.append(tr("chk_paper", p=paper, list=", ".join(idx)))
+        modes = info.supportedDuplexModes()
+        idx = [str(i + 1) for i, j in enumerate(self.jobs) if j["duplex"] != "none"]
+        if idx and modes and not any(m in (QPrinter.DuplexLongSide, QPrinter.DuplexShortSide,
+                                          QPrinter.DuplexAuto) for m in modes):
+            out.append(tr("chk_duplex", list=", ".join(idx)))
+        colors = info.supportedColorModes()
+        idx = [str(i + 1) for i, j in enumerate(self.jobs) if j["color"] == "color"]
+        if idx and colors and QPrinter.Color not in colors:
+            out.append(tr("chk_color", list=", ".join(idx)))
+        for path in self.files:
+            if not any(j["file"] == path for j in self.jobs):
+                continue
+            name_ = os.path.basename(path)
+            m = self.missing_pages(path)
+            if m:
+                out.append(tr("chk_missing", list=f"{name_}: {format_range(m)}"))
+            dup = sorted(p for p, js in self.coverage(path).items() if len(js) > 1)
+            if dup:
+                out.append(tr("chk_dup", list=f"{name_}: {format_range(dup)}"))
+        return out
+
     def print_all(self):
         if not self.jobs:
             QMessageBox.information(self, tr("print"), tr("need_jobs"))
@@ -1475,22 +1805,15 @@ class Window(QMainWindow):
         if not name:
             QMessageBox.warning(self, tr("print"), tr("no_printer"))
             return
+        self.check_disk()
         try:
-            per_set = sum(job_sheets(self.docs[j["file"]], j) * j["copies"] for j in self.jobs)
+            per_job = [job_sheets(self.docs[j["file"]], j) * j["copies"] for j in self.jobs]
             paper = {}
             for j in self.jobs:
                 key = f"{j['paper']}, {label('gray' if j['color'] == 'gray' else 'colour')}"
                 paper[key] = paper.get(key, 0) + paper_sheets(self.docs[j["file"]], j) * j["copies"]
         except ValueError as e:
             QMessageBox.warning(self, tr("pages"), str(e))
-            return
-        missing = []
-        for path in self.files:
-            if any(j["file"] == path for j in self.jobs):
-                m = self.missing_pages(path)
-                if m:
-                    missing.append(f"{os.path.basename(path)}: {format_range(m)}")
-        if missing and not ask(self, tr("print"), tr("uncovered", list="\n".join(missing))):
             return
         bad = self.out_of_order()
         if bad:
@@ -1502,12 +1825,17 @@ class Window(QMainWindow):
             box.exec()
             if box.clickedButton() is sort:
                 self.sort_jobs()
+                per_job = [job_sheets(self.docs[j["file"]], j) * j["copies"] for j in self.jobs]
             elif box.clickedButton() is not as_is:
                 return
         sets = self.sets.value()
-        total = per_set * sets
+        total = sum(per_job) * sets
         paper_lines = "\n".join(tr("sheet_count", fmt=k, n=v * sets) for k, v in sorted(paper.items()))
-        if not ask(self, tr("print"), tr("confirm_print", j=len(self.jobs), s=sets, p=name, paper=paper_lines)):
+        text = tr("confirm_print", j=len(self.jobs), s=sets, p=name, paper=paper_lines)
+        checks = self.print_checks(name)
+        if checks:
+            text = tr("check_title") + "\n" + "\n".join("•  " + c for c in checks) + "\n\n" + text
+        if not ask(self, tr("print"), text):
             return
         if not VECTOR_OK and any(j["quality"] == "vector" for j in self.jobs):
             QMessageBox.information(self, tr("print"), tr("no_vector"))
@@ -1525,26 +1853,41 @@ class Window(QMainWindow):
             done[0] += 1
             return not bar.wasCanceled()
 
-        for _ in range(sets):
-            for n, job in enumerate(self.jobs, 1):
-                try:
-                    docname = f"{os.path.basename(job['file'])} [{job['range']}]"
-                    doc = self.docs[job["file"]]
-                    if job["quality"] == "vector" and VECTOR_OK:
-                        ok = print_job_vector(name, doc, job, docname, progress)
-                    else:
-                        printer = QPrinter(QPrinterInfo.printerInfo(name), QPrinter.HighResolution)
-                        printer.setResolution(job["quality"] if job["quality"] != "vector" else 300)
-                        printer.setDocName(docname)
-                        ok = print_job(printer, doc, job, progress)
-                    if not ok:
-                        bar.close()
-                        QMessageBox.information(self, tr("print"), tr("canceled", n=n))
-                        return
-                except Exception as e:
+        queue = [(s, i) for s in range(sets) for i in range(len(self.jobs))]
+        k = 0
+        while k < len(queue):
+            i = queue[k][1]
+            job, start = self.jobs[i], done[0]
+            try:
+                docname = f"{os.path.basename(job['file'])} [{job['range']}]"
+                doc = self.docs[job["file"]]
+                if job["quality"] == "vector" and VECTOR_OK:
+                    ok = print_job_vector(name, doc, job, docname, progress)
+                else:
+                    printer = QPrinter(QPrinterInfo.printerInfo(name), QPrinter.HighResolution)
+                    printer.setResolution(job["quality"] if job["quality"] != "vector" else 300)
+                    printer.setDocName(docname)
+                    ok = print_job(printer, doc, job, progress)
+                if not ok:
                     bar.close()
-                    QMessageBox.critical(self, tr("error"), tr("job_error", n=n, r=job["range"], e=e))
+                    QMessageBox.information(self, tr("print"), tr("canceled", n=i + 1))
                     return
+            except Exception as e:
+                box = QMessageBox(QMessageBox.Critical, tr("error"),
+                                  tr("job_failed", n=i + 1, r=job["range"], e=e, done=k, total=len(queue)),
+                                  parent=self)
+                retry = box.addButton(tr("retry"), QMessageBox.AcceptRole)
+                skip = box.addButton(tr("skip_job"), QMessageBox.AcceptRole)
+                box.addButton(tr("stop"), QMessageBox.RejectRole)
+                box.exec()
+                if box.clickedButton() is retry:
+                    done[0] = start
+                    continue
+                if box.clickedButton() is not skip:
+                    bar.close()
+                    return
+                done[0] = start + per_job[i]
+            k += 1
         bar.setValue(total)
         QMessageBox.information(self, tr("finished"), tr("done"))
 
@@ -1552,22 +1895,50 @@ class Window(QMainWindow):
         if not self.jobs:
             QMessageBox.information(self, tr("print"), tr("need_jobs"))
             return
-        start = os.path.splitext(self.jobs[0]["file"])[0] + "_stampa.pdf"
-        path, _ = QFileDialog.getSaveFileName(self, tr("export_pdf"), start, tr("pdf_filter"))
+        self.check_disk()
+        base = self.path or self.jobs[0]["file"]
+        path, _ = QFileDialog.getSaveFileName(self, tr("export_pdf"), os.path.splitext(base)[0] + "_stampa.pdf",
+                                              tr("pdf_filter"))
         if not path:
             return
+        if os.path.abspath(path) in self.docs:
+            QMessageBox.warning(self, tr("error"), os.path.basename(path))
+            return
         try:
-            out = pymupdf.open()
+            total = sum(job_sheets(self.docs[j["file"]], j) for j in self.jobs)
+        except ValueError as e:
+            QMessageBox.warning(self, tr("pages"), str(e))
+            return
+        bar = QProgressDialog("", tr("cancel"), 0, total, self)
+        bar.setWindowTitle(tr("export_pdf"))
+        bar.setWindowModality(Qt.WindowModal)
+        bar.setMinimumDuration(300)
+        done = [0]
+
+        def progress():
+            bar.setValue(done[0])
+            bar.setLabelText(tr("exporting", i=done[0] + 1, n=total))
+            QApplication.processEvents()
+            done[0] += 1
+            return not bar.wasCanceled()
+
+        out = pymupdf.open()
+        try:
             for job in self.jobs:
-                out.insert_pdf(make_sheets(self.docs[job["file"]], job))
-            if os.path.abspath(path) in self.docs:
-                raise ValueError(os.path.basename(path))
+                sheets = make_sheets(self.docs[job["file"]], job, progress=progress)
+                if sheets is None:  # cancelled
+                    return
+                out.insert_pdf(sheets)
+                sheets.close()
             out.save(path, garbage=3, deflate=True)
+            n = len(out)
         except Exception as e:
             QMessageBox.critical(self, tr("error"), str(e))
             return
-        QMessageBox.information(self, tr("export_pdf"), tr("exported", f=path, n=len(out)))
-
+        finally:
+            out.close()
+            bar.close()
+        QMessageBox.information(self, tr("export_pdf"), tr("exported", f=path, n=n))
 
 def main():
     app = QApplication(sys.argv)

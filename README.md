@@ -44,9 +44,21 @@ whole list to the printer.
   the drawings of one project.
 - **Sets.** Print the whole job list several times, one complete set after
   another.
-- **Profiles and memory.** Save a job list as a profile and load it later;
-  the program also remembers the job list for each PDF file name, so a new
-  revision of the same file comes with its jobs ready.
+- **Profiles and memory.** Save a job list as a profile and load it later,
+  replacing the list or adding to it. Profiles are checked before anything
+  changes, with a clear message for a wrong value. The program also remembers
+  the job list for each PDF file name, so a new revision of the same file
+  comes with its jobs ready; if the page count or page sizes changed, it asks
+  first.
+- **New revisions.** PDFs are read into memory, so a new revision can be saved
+  over the open file. The program notices the change and offers to reload it;
+  jobs that no longer fit are listed.
+- **Checks before printing.** Paper sizes, two-sided and color printing the
+  printer does not offer, pages left out and pages in several jobs are listed
+  in the print confirmation. If a job fails, you can try it again, skip it or
+  stop.
+- **Shortcuts.** Ctrl+O add PDF, Ctrl+P print all, Ctrl+S save profile,
+  Delete removes the selected job.
 - **Languages.** English and Bosnian / Croatian / Serbian. Other languages can
   be added in the `S` table at the top of the source file.
 - Annotations (comments, stamps, signatures) are printed.
@@ -55,7 +67,8 @@ whole list to the printer.
 
 **Ready to run:** download `PDF-Range-Printer-windows.zip` from
 [Releases](../../releases), unpack it and start `PDF Range Printer.exe`.
-No Python needed.
+No Python needed. The `.sha256` file next to it holds the checksum
+(`Get-FileHash PDF-Range-Printer-windows.zip` in PowerShell shows it).
 
 **From source:**
 
@@ -113,7 +126,8 @@ programu.
 
 Mogućnosti: sličice strana, prikaz lista prije štampe, predlog zadataka po
 formatu strana, vektorska štampa (oštre linije crteža, mali red štampe),
-snimanje cijele liste u jedan PDF za provjeru, broj listova po formatu prije
+snimanje cijele liste u jedan PDF za provjeru, ponovno učitavanje nove
+revizije PDF-a, provjera štampača prije štampe i nastavak poslije greške, broj listova po formatu prije
 štampe, provjera da li je svaka strana u nekom zadatku (s mogućnošću da se veliki
 formati za ploter isključe iz štampe), provjera
 redoslijeda zadataka po stranama uz sortiranje, više PDF-ova u
@@ -122,9 +136,11 @@ imenu fajla.
 
 ## Development
 
-`python -m pytest` runs the tests (page ranges, layout, vector sheets).
-Every push builds the Windows version on GitHub Actions; a tag `v*` publishes
-it as a release.
+`python -m pytest` runs the tests (page ranges, profiles, layout, vector
+sheets, copies and two-sided printing). GitHub Actions runs them on Windows
+and Linux with Python 3.10–3.13, prints test jobs to "Microsoft Print to PDF"
+(vector and 300 dpi), and builds the Windows version with the exact package
+versions in `constraints-build.txt`; a tag `v*` publishes it as a release.
 
 ## License
 
